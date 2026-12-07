@@ -69,6 +69,9 @@ jobs:
           PR: ${{ github.event.issue.number || github.event.pull_request.number }}
         run: .github/scripts/review-model.sh
       - uses: anthropics/claude-code-action@12043dd146b4203c64397708bacc201910da95c8 # v1.0.276
+        env:
+          # Strips the Claude token and other credentials from the environment of what the agent starts (tests, npm); GH_TOKEN stays
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
