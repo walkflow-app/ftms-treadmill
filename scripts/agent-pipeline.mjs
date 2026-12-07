@@ -65,8 +65,7 @@ export function classify(files) {
   };
 }
 
-/** The verdict a review summary ends with ("Agent review: …"), or null */
-/** A session merges its own pull requests; the pipeline's guards for the maintainer apply to it too (meta decision 0015) */
+/** A session merges its own pull requests; the pipeline's guards for the maintainer apply to it too */
 export function sessionMerge(files, labels) {
   const c = classify(files);
   return {
@@ -75,6 +74,7 @@ export function sessionMerge(files, labels) {
   };
 }
 
+/** The verdict a review summary ends with ("Agent review: …"), or null */
 export function parseVerdict(text) {
   const all = [...String(text).matchAll(/Agent review:\s*\**\s*(OK with remarks|OK|changes needed|blocking)\b/gi)];
   const last = all.at(-1)?.[1]?.toLowerCase();

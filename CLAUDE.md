@@ -100,7 +100,7 @@ maintainer publishes.
   `@claude review` to run it again); `claude.yml` takes on `@claude …` requests and issues labelled `agent-ready`, belt code
   included (test first, reviewed). Both only work on branches and pull requests; with `AGENT_PIPELINE` on, `agent-pipeline.yml`
   (every 15 minutes and after each review, CI or fix) merges what is reviewed, green and up to date, `agent-fix.yml` fixes remarks,
-  failing checks and conflicts, and `dispatch.yml` starts the tasks of an approved Feature. Only the rules themselves
+  failing checks and conflicts, and `dispatch.yml` starts the tasks of an approved Feature (older ones; new features have no sub-issues). Only the rules themselves
   (`needs-maintainer`) wait for the maintainer, everything else stuck gets `stuck` for the PM. Until then the PM or the maintainer merges. Scheduled: `docs-check.yml` (monthly,
   an issue "Docs out of date"). New issues from
   outside: `triage.yml` (labels and one comment, never `agent-ready`).
