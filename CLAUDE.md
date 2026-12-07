@@ -54,12 +54,14 @@ npm run example                                                  # drives the si
 
 - **Goal:** everyone with a treadmill at home can walk every day: free, fun, simple. We collect no data about individual users;
   anonymous statistics to improve the app are fine. Safety is a matter of course, never a reason to stall other work.
-- **Flow:** an issue; for bigger work a reviewed spec in a Feature issue, where the maintainer's comment `approved` is the go for
-  all of it; then tasks (sub-issues with blockers), one Builder and one pull request per task, agent review, fix, the pipeline
-  merges, one release.
+- **Flow:** a bug or small fix is an issue; on GitHub an agent builds it (label `agent-ready`), then review, fix and the pipeline's
+  merge. A feature has **one** Feature issue, where the maintainer's comment `approved` is the go for all of it; spec, code and
+  review are local, without sub-issues: one pull request per repository, reviewed locally, merged by the session after green
+  checks (protected files wait for the maintainer's "merge #N"), then one release.
 - **Roles:** the maintainer decides direction and does what only a person can. The **PM** (the planning agent the maintainer works
-  with) owns every open item, starts tasks, looks at `stuck` first and prepares releases. A Builder builds one task and decides
-  a small gap itself. Reviewers answer `OK`, `OK with remarks`, `changes needed` or `blocking` (a real defect only).
+  with) owns every open item, plans and builds features in a session, looks at `stuck` first and prepares releases. A Builder on
+  GitHub builds one issue and decides a small gap itself. Reviewers answer `OK`, `OK with remarks`, `changes needed` or
+  `blocking` (a real defect only).
 - **Belt code** (`SAFETY` in `scripts/paths.mjs`): test first, never weaken a limit, a delay or a stop, reviewed by the safety
   reviewer, label `needs-hardware`. Everything else is ordinary work, also when it lies nearby.
 - **The treadmill:** one guided session by the maintainer per release, only if belt code or a `needs-hardware` item is in it,
@@ -90,6 +92,9 @@ maintainer publishes.
   left to commit: `git commit --allow-empty -m "chore: local review done" -m "Local-Review: done"`). Never add it without that
   review; a later commit without it is reviewed on GitHub again. The line is trusted:
   nothing checks that a review ran.
+- **Before a session merges a pull request:** `node scripts/agent-pipeline.mjs protected <pr>`. It exits 0 only when nothing in it
+  waits for the maintainer (the rules themselves, a removed test, the labels `hold` and
+  `needs-maintainer`); for belt code it says to bring the branch up to date first.
 - **"release"**: skill `release` (stops before publishing until the treadmill checks are confirmed; brings the new version into the app afterwards).
 - **On GitHub:** `agent-review.yml` runs the reviewers on every new pull request and posts their verdicts (comment
   `@claude review` to run it again); `claude.yml` takes on `@claude …` requests and issues labelled `agent-ready`, belt code

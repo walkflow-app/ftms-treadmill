@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain script without types, also run by node in CI
-import { checkFix, classify, decide, failedFixRuns, headAge, holdLabel, LIMITS, marker, parseVerdict, quiet, resolveMember, reviewEvent, reviewedLocally, REVIEWER, WRITER } from '../scripts/agent-pipeline.mjs';
+import { checkFix, classify, decide, failedFixRuns, headAge, holdLabel, LIMITS, marker, parseVerdict, quiet, resolveMember, reviewEvent, reviewedLocally, sessionMerge, REVIEWER, WRITER } from '../scripts/agent-pipeline.mjs';
 // @ts-expect-error plain script without types, also run by node in CI
 import { confirms, owners, releaseGate } from '../scripts/release-gate.mjs';
 
@@ -462,5 +462,17 @@ describe('reviewed locally: no review on GitHub', () => {
     const belt = (change: (s: State) => void) => state(s => { s.files = safetyFiles; s.pr.labels = ['needs-hardware']; change(s); });
     expect(belt(s => { s.reviews = [review('OK', 'sonnet')]; }).action).toBe('merge');
     expect(belt(s => { s.reviews = []; s.localReview = true; }).action).toBe('merge');
+  });
+});
+
+describe('a session before it merges: what waits for the maintainer', () => {
+  const file = { filename: 'src/ui/routes/list.ts' };
+  it('lets an ordinary change through', () => {
+    expect(sessionMerge([file], [])).toEqual({ safety: false, waits: [] });
+  });
+  it('stops at the rules themselves, a removed test and the labels of the maintainer', () => {
+    expect(sessionMerge([{ filename: '.github/workflows/ci.yml' }], []).waits).toEqual(['.github/workflows/ci.yml']);
+    expect(sessionMerge([{ filename: 'tests/x.test.ts', status: 'removed' }], []).waits).toEqual(['removed test tests/x.test.ts']);
+    expect(sessionMerge([file], ['hold', 'needs-hardware', 'needs-maintainer']).waits).toEqual(['label hold', 'label needs-maintainer']);
   });
 });
