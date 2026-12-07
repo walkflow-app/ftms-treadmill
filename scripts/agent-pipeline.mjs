@@ -5,6 +5,7 @@
 //
 //   node scripts/agent-pipeline.mjs local-review <pr>            was the head commit reviewed locally? (plan job of agent-review.yml)
 //   node scripts/agent-pipeline.mjs submit-review <pr> <dir>     the verdicts in <dir>/*.md → one review each
+//   node scripts/agent-pipeline.mjs protected <pr>               before a session merges: what waits for the maintainer
 //   node scripts/agent-pipeline.mjs sweep                        decide and act for every open pull request
 //   node scripts/agent-pipeline.mjs check-fix <pr> <sha> <paths> may this fix be pushed? (agent-fix.yml; paths NUL-separated)
 //
@@ -61,6 +62,15 @@ export function classify(files) {
     protected: files.length >= MAX_FILES ? ['(too many files to check)'] : [...new Set(all.filter(n => PROTECTED.some(p => p.test(n))))],
     removedTests: files.filter(f => f.status === 'removed' && TEST.test(f.filename)).map(f => f.filename),
     lines: files.reduce((s, f) => s + (f.additions ?? 0) + (f.deletions ?? 0), 0),
+  };
+}
+
+/** A session merges its own pull requests; the pipeline's guards for the maintainer apply to it too */
+export function sessionMerge(files, labels) {
+  const c = classify(files);
+  return {
+    safety: c.safety,
+    waits: [...c.protected, ...c.removedTests.map(f => `removed test ${f}`), ...labels.filter(l => l === 'hold' || l === 'needs-maintainer').map(l => `label ${l}`)],
   };
 }
 
@@ -428,6 +438,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (cmd === 'local-review') {
     const p = api(`repos/${REPO}/pulls/${args[0]}`);
     console.log(`local=${readLocalReview({ type: p.user.type }, api(`repos/${REPO}/commits/${p.head.sha}`))}`);
+  } else if (cmd === 'protected') {
+    // Exit code 0: the session may merge after green checks; anything else: it waits for the maintainer's "merge #N"
+    const p = api(`repos/${REPO}/pulls/${args[0]}`);
+    const r = sessionMerge(pages(`repos/${REPO}/pulls/${args[0]}/files?per_page=100`), p.labels.map(l => l.name));
+    if (r.safety) console.log(`Belt code: bring the branch up to date first (gh pr update-branch ${args[0]} -R ${REPO}) and wait for the checks.`);
+    console.log(r.waits.length ? `Waits for the maintainer ("merge #${args[0]}"): ${r.waits.join(', ')}` : 'Nothing here waits for the maintainer.');
+    process.exitCode = r.waits.length ? 1 : 0;
   } else if (cmd === 'submit-review') submitReview(args[0], args[1]);
   else if (cmd === 'sweep') sweep();
   else if (cmd === 'check-fix') {
@@ -440,7 +457,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       process.exitCode = r.ok ? 0 : 1;
     }
   } else {
-    console.error('usage: agent-pipeline.mjs local-review <pr> | submit-review <pr> <dir> | sweep | check-fix <pr> <sha> <NUL-separated paths file>');
+    console.error('usage: agent-pipeline.mjs protected <pr> | local-review <pr> | submit-review <pr> <dir> | sweep | check-fix <pr> <sha> <NUL-separated paths file>');
     process.exitCode = 2;
   }
 }
