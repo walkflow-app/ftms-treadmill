@@ -144,8 +144,9 @@ one of them is a `safety` commit and at least a minor version.
    speed in one step. After Start the speed asked for last on this connection (chosen while standing, or the one before a
    stop or pause) is ramped up to from there, once the belt moves. A treadmill that reports its start countdown (Training Status `Pre-Workout`,
    `0e`) ignores speed commands during it though it reports a speed: until another training status comes, or for at most
-   8 s (`COUNTDOWN_MAX_MS`) after the `0e`, the belt does not count as moving, so no ramp step goes out. This only holds
-   back.
+   8 s (`COUNTDOWN_MAX_MS`) after the `0e`, the belt does not count as moving, so no ramp step goes out. After a `start()`
+   this holds also when the treadmill reported the start speed (within 0.1 km/h) before its `0e`, as long as no faster speed was sent or
+   reported. This only holds back.
 4. Stop and Pause go out ahead of everything queued, end a Start that is still being sent, ask for control first if it was
    lost (a Stop refused for missing control counts as lost: the next Stop asks first), and are sent up to `STOP_ATTEMPTS` times. A raw
    Stop or Pause in the console is one of them. `start()` does not take over while a Stop or Pause is being sent: it sends

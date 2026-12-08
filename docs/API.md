@@ -230,7 +230,8 @@ How it gets there: in steps of at most `maxStep`, one command at most every `RAM
 belt moves. Before Start, or while the belt still stands, the speed is held (`speed-held-until-moving`) and ramped to
 once it moves. A treadmill that reports `Pre-Workout` (`0e`) counts down after Start (3 s on a Sportstech sPad 500) and
 ignores speed commands then, though it reports a speed; the target stays held until another training status comes, or for
-at most 8 s after the `0e`, and is ramped to from there.
+at most 8 s after the `0e`, and is ramped to from there. After `start()` this also applies when the treadmill reports the
+start speed (within 0.1 km/h) before its `0e`, as long as no faster speed was sent or reported.
 
 After a stop of any kind (`stop()`, `pause()`, a raw Stop or Pause, the treadmill's own stop or safety key, a standstill
 end, or the training status `Post-Workout` (`0f`), which some treadmills report 4 to 8 s before their Machine Status "stopped";
