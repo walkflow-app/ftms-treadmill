@@ -190,7 +190,7 @@ jobs:
           set +e
           node pipeline/scripts/agent-pipeline.mjs check-fix "$PR" "$SHA" paths.txt
           echo "code=$?" >> "$GITHUB_OUTPUT"
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         id: app
         if: steps.check.outputs.code == '0' || steps.check.outputs.code == '1'
         with:

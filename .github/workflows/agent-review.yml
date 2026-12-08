@@ -164,7 +164,7 @@ jobs:
             [ -n "$m" ] && cp "$f" "verdicts/$m.md"
           done < <(find reviews -type f -name summary.md)
           ls verdicts
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@v3
         id: app
         if: vars.AGENT_PIPELINE == 'on'
         with:
