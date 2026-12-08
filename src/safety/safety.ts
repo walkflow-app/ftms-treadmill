@@ -125,6 +125,11 @@ const HINT_WINDOW_MS = 10_000;
  * 3 s of the sPad 500. A decision for the maintainer.
  */
 const COUNTDOWN_MAX_MS = 8000;
+/**
+ * A reading this much above the start speed is still the start speed (#66). Safe only with both: it is not above
+ * MAX_STEP_MIN, and the last command is still the start speed (atStartSpeed), so no lowered limit would act on such a reading
+ */
+const START_READING_SLACK_KMH = 0.1;
 
 /**
  * The only place that creates speed commands. Approaches every target in steps of at most maxStep,
@@ -168,6 +173,11 @@ export class SpeedGovernor {
   /** The treadmill reports its start countdown (Training Status 0e): its readings do not show a belt that takes commands */
   private countdown = false;
   private countdownTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * The start speed of a Start that is being sent or just went out: until the countdown is over, readings up to it do not
+   * show a belt that takes commands (#66)
+   */
+  private starting: { kmh: number; at: number } | null = null;
   private loggedHeld: number | null = null;
   private readonly opts: GovernorOptions;
 
@@ -401,9 +411,12 @@ export class SpeedGovernor {
     this.cancel();
     const mine = { kmh, at: this.deps.now() };
     this.last = mine;
+    const starting = { kmh, at: mine.at };
+    this.starting = starting;
     const ok = await this.deps.send(kmh).catch(() => false);
     if (ok && this.last === mine) mine.at = this.deps.now();
     if (!ok && this.last === mine) this.last = null;
+    if (!ok && this.starting === starting) this.starting = null;
     return ok;
   }
 
@@ -464,18 +477,31 @@ export class SpeedGovernor {
   /**
    * Training Status "Pre-Workout" (0x0e): the start countdown. A belt that is not counted as moving yet stays so, however fast
    * it is reported, until another status comes or COUNTDOWN_MAX_MS has passed; then the held target is approached from what
-   * the belt does. Only holds back, never sends. Ignored while the belt counts as moving or was seen running since the last reset (an echo mid-run).
+   * the belt does. Only holds back, never sends. Ignored while the belt counts as moving or was seen running since the last
+   * reset (an echo mid-run), except right after a Start: a treadmill may report the start speed before its 0e (sPad 500, #66).
    */
   noteCountdown() {
-    if (this.moving === true || this.countdown) return;
-    // A belt seen running (a fresh moving reading, or a confirmed speed since the last reset) is not at the start of a run: a 0e
-    // then is no countdown, and holding would delay a lowered limit. After a Start both are empty (reset) when the 0e comes.
-    const m = this.measured;
-    if (this.confirmed || (m && this.deps.now() - m.at < this.opts.freshMs && m.kmh >= MOVING_KMH)) return;
+    if (this.countdown) return;
+    const m = this.measured && this.deps.now() - this.measured.at < this.opts.freshMs ? this.measured : null;
+    // A belt seen running (it counts as moving, a fresh moving reading, or a confirmed speed since the last reset) is not at
+    // the start of a run: a 0e then is no countdown, and holding would delay a lowered limit
+    const seenRunning = this.moving === true || this.confirmed !== null || (m !== null && m.kmh >= MOVING_KMH);
+    if (seenRunning && !this.atStartSpeed(m)) return;
     this.countdown = true;
     this.moving = false;
     this.countdownTimer = setTimeout(() => this.endCountdown(), COUNTDOWN_MAX_MS);
     this.deps.onChange?.();
+  }
+
+  /**
+   * A Start of the library is under way (at most COUNTDOWN_MAX_MS since its start speed), no faster speed was sent since and
+   * no reading shows the belt faster. No limit is below the start speed, so holding then keeps no belt above a limit.
+   */
+  private atStartSpeed(fresh: { kmh: number } | null): boolean {
+    const s = this.starting;
+    if (!s || this.deps.now() - s.at >= COUNTDOWN_MAX_MS) return false;
+    if (this.last && this.last.kmh > s.kmh + EPS) return false; // a ramp step or a speed from the console went out
+    return [fresh, this.confirmed].every(r => r === null || r.kmh <= s.kmh + START_READING_SLACK_KMH + EPS);
   }
 
   /** Any other Training Status: the countdown is over */
@@ -486,6 +512,7 @@ export class SpeedGovernor {
     this.countdownTimer = null;
     if (!this.countdown) return;
     this.countdown = false;
+    this.starting = null; // a Start has one countdown
     const m = this.measured;
     if (!this.coasting && m && this.deps.now() - m.at < this.opts.freshMs && Number.isFinite(m.kmh) && m.kmh >= MOVING_KMH && m.kmh <= LIMIT_MAX) {
       this.moving = true;
@@ -506,6 +533,7 @@ export class SpeedGovernor {
     if (this.countdownTimer !== null) clearTimeout(this.countdownTimer);
     this.countdownTimer = null;
     this.countdown = false;
+    this.starting = null;
     if (afterStop) this.stopCount++;
     this.coasting = afterStop;
     this.standingSince = null;

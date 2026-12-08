@@ -1154,6 +1154,115 @@ describe('a stop at the treadmill is learned from Training Status 0f, before its
     expect(setSpeeds(dev)).toContain('02 96 00');
   });
 
+  /** Target chosen while standing, then a Start; the start speed is 1.0 */
+  async function appStart(during?: (dev: FakeTreadmill) => void) {
+    const r = await rig({ speedLimit: 4 });
+    r.tm.setSpeed(2);
+    if (during) r.dev.writeImpl = async data => { if (data[0] === 0x07) during(r.dev); };
+    const starting = r.tm.start();
+    await tick(0);
+    await starting;
+    r.dev.writes = [];
+    return r;
+  }
+  /** The countdown goes on for 2 s with the start speed reported, then 0d: nothing before it, the ramp from 1.0 after it */
+  async function heldUntilActive(dev: FakeTreadmill) {
+    for (let i = 0; i < 2; i++) { await tick(1000); dev.speed(1); }
+    expect(setSpeeds(dev)).toEqual([]);
+    dev.trainingStatus(0x0d);
+    await tick(0);
+  }
+
+  it('a reading at the start speed that comes before the 0e does not end the hold after a Start from the app (#66)', async () => {
+    const { dev } = await appStart();
+    dev.speed(1);
+    dev.machineStatus(0x04);
+    dev.trainingStatus(0x0e);
+    await heldUntilActive(dev);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+  });
+
+  it('the same when the reading and the 0e arrive while the Start is still being written (#66)', async () => {
+    const { dev } = await appStart(d => { d.speed(1); d.trainingStatus(0x0e); });
+    await heldUntilActive(dev);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+  });
+
+  it('the same when two readings at the start speed confirmed it before the 0e (#66)', async () => {
+    const { dev } = await appStart();
+    dev.speed(1);
+    await tick(1100);
+    dev.speed(1);
+    dev.trainingStatus(0x0e);
+    await heldUntilActive(dev);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+  });
+
+  it('a belt that reports more than the start speed is running: a 0e after a Start holds nothing then (#66)', async () => {
+    const { dev } = await appStart();
+    dev.speed(3);
+    dev.trainingStatus(0x0e);
+    await tick(2000);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+  });
+
+  it('a reading a few hundredths off the start speed does not end the hold either (#66)', async () => {
+    const { dev } = await appStart();
+    dev.speed(1.02);
+    dev.trainingStatus(0x0e);
+    await heldUntilActive(dev);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+  });
+
+  it('a reading more than 0.1 above the start speed is a running belt: no hold (#66)', async () => {
+    const { dev } = await appStart();
+    dev.speed(1.15);
+    dev.trainingStatus(0x0e);
+    await tick(2000);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+  });
+
+  it('once a faster speed was sent, a late 0e holds nothing: a lowered limit goes out on time (#66)', async () => {
+    const { tm, dev } = await appStart();
+    dev.speed(1);
+    await tick(1500);
+    expect(setSpeeds(dev)).toEqual(['02 96 00']);
+    dev.speed(1);
+    dev.trainingStatus(0x0e);
+    dev.speed(1.5);
+    tm.setLimits({ speedLimit: 1.2 });
+    await tick(2000);
+    expect(setSpeeds(dev)).toContain('02 78 00');
+  });
+
+  it('after the countdown ended, another 0e holds nothing (#66)', async () => {
+    const { dev } = await appStart();
+    dev.speed(1);
+    dev.trainingStatus(0x0e);
+    dev.trainingStatus(0x0d);
+    await tick(2000);
+    dev.speed(1);
+    dev.writes = [];
+    dev.trainingStatus(0x0e);
+    await tick(2000);
+    expect(setSpeeds(dev)).toEqual(['02 c8 00']);
+  });
+
+  it('a 0e long after the Start is no countdown, though the belt still runs at the start speed (#66)', async () => {
+    const r = await rig({ speedLimit: 4 });
+    const starting = r.tm.start();
+    await tick(0);
+    await starting;
+    r.dev.speed(1);
+    await tick(9000);
+    r.dev.speed(1);
+    r.dev.trainingStatus(0x0e);
+    r.dev.writes = [];
+    r.tm.setSpeed(2);
+    await tick(0);
+    expect(setSpeeds(r.dev)).toEqual(['02 96 00']);
+  });
+
   it('without a training status the ramp starts as before', async () => {
     const r = await rig({ speedLimit: 4 });
     r.tm.setSpeed(2);
