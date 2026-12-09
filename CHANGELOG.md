@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/walkflow-app/ftms-treadmill/compare/v0.4.0...v0.4.1) (2026-12-09)
+
+
+### Safety
+
+* **governor:** hold the ramp during the countdown after a start from the app ([#79](https://github.com/walkflow-app/ftms-treadmill/issues/79)) ([9044cd9](https://github.com/walkflow-app/ftms-treadmill/commit/9044cd9bec4c47ecab901d01890ab11176f0926e))
+
 ## [0.4.0](https://github.com/walkflow-app/ftms-treadmill/compare/v0.3.0...v0.4.0) (2026-11-25)
 
 
