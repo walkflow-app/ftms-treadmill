@@ -4,8 +4,9 @@
 // out only after the maintainer confirms it in the permission dialog:
 // - ask: a comment or review whose text is only `approved` or `/hardware-ok` (also from a body file, stdin or JSON),
 //   publishing a release, and removing the label `needs-maintainer` or `hold`;
-// - ask: a push that is not `git push [-u] [--force-with-lease] origin <one branch>` (the allow list lets that one pass,
-//   nothing else; `--force-with-lease` since 2026-12-09, the maintainer: it never overwrites work it has not seen), and
+// - ask: a push that is not `git push [-u] [-q] [--force-with-lease] origin <one branch>` (the allow list lets that one pass,
+//   nothing else; `--force-with-lease` and `-q` since 2026-12-09, the maintainer: the lease never overwrites work it has not seen, `-q` only
+//   changes the output; `HEAD` still asks, name the branch), and
 //   `gh workflow run` on another ref;
 // - not asked (principles 1, 5 and 6; the maintainer, 2026-11-25): `agent-ready`, closing an issue or a pull request,
 //   approving a review, and **any merge**. A pull request on the stop list (`needs-maintainer`, `hold`, belt code, the
@@ -64,12 +65,13 @@ const read = (file, cwd) => {
 
 const PUSH = /(?:^|[;&|(])\s*(?:\w+=\S*\s+)*git\s+push\b([^\n;&|)]*)/gm;
 
-/** True when a push in the command is anything but `[-u|--set-upstream] [--force-with-lease[=<ref>[:<sha>]]] origin <one plain branch>`. */
-const pushRisk = bare => [...bare.matchAll(PUSH)].some(([, args]) => {
-  const tokens = args.trim().split(/\s+/).filter(Boolean);
+/** True when a push in the command is anything but `[-u|--set-upstream] [-q|--quiet] [--force-with-lease[=<ref>[:<sha>]]] origin <one plain branch>`. */
+const pushRisk = bare => [...bare.replace(/\d*>&\d+/g, '').matchAll(PUSH)].some(([, args]) => {
+  // `2>&1` and `>file` are redirects, not refs
+  const tokens = args.trim().split(/\s+/).filter(t => t && !/^\d*>/.test(t));
   const flags = tokens.filter(t => t.startsWith('-'));
   const refs = tokens.filter(t => !t.startsWith('-'));
-  return flags.some(f => f !== '-u' && f !== '--set-upstream' && !/^--force-with-lease(?:=\S*)?$/.test(f)) || refs.length !== 2 || refs[0] !== 'origin'
+  return flags.some(f => f !== '-u' && f !== '--set-upstream' && f !== '-q' && f !== '--quiet' && !/^--force-with-lease(?:=\S*)?$/.test(f)) || refs.length !== 2 || refs[0] !== 'origin'
     || /[:+]|^(?:main|master|HEAD)$|^refs\//.test(refs[1]);
 });
 
@@ -78,7 +80,8 @@ const CONFIRM = {
     + 'hardware check done): confirm only if you give it.',
   label: 'Removing `needs-maintainer` or `hold` decides a stop-list item: confirm it.',
   push: 'Only a plain push of one branch to origin (also with --force-with-lease) goes without a question: this push names '
-    + 'more, forces without a lease, deletes or reaches main. Confirm it.',
+    + 'more, forces without a lease, deletes or reaches main. Name the branch (`git push -u origin <branch>`), not HEAD. '
+    + 'Confirm it.',
   workflow: 'Running a workflow on another ref runs the code of that branch with the repository\'s secrets: confirm it.',
   release: 'Publishing a release is the maintainer\'s decision: confirm it (a safety or Bluetooth change only after '
     + '`/hardware-ok`).',
