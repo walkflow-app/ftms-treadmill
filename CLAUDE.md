@@ -83,7 +83,8 @@ release has a `/hardware-ok` from the maintainer, or one is on the release pull 
 pipeline merges like in walkflow once the repository variable `AGENT_PIPELINE` is `on` (the maintainer's setting), and only the
 maintainer publishes.
 
-- **New API or behaviour starts as a spec** (skill `write-spec`, in `docs/specs/`); code starts once the maintainer approved the
+- **New API or behaviour starts as a spec** in the private repository `meta` (`../meta/specs/NNNN-name/`, a session started
+  there; this repository has no `docs/specs/`); code starts once the maintainer approved the
   Feature issue (a comment `approved`; it carries the spec), or set a spec without a Feature issue to `accepted`.
 - **Before opening a pull request**: agent `safety-reviewer` for anything in `src/device/`, `src/safety/` or `src/protocol/`;
   agent `api-reviewer` for anything exported or documented in docs/API.md. Fix what they find, or say in the pull request why not.
