@@ -65,7 +65,7 @@ const DEFAULTS: SimOptions = {
 };
 
 /**
- * A Sportstech sPad 500 as measured (walkflow's HARDWARE-TESTS.md, *What we know*): `new SimulatorAdapter(SPAD500)`.
+ * A Sportstech sPad 500, from what was measured and, where marked, suspected (walkflow's HARDWARE-TESTS.md, *What we know*): `new SimulatorAdapter(SPAD500)`.
  * The stop report took about 5 s from 2 km/h and 11 s from 6 km/h on the real one: here the belt slows by 0.5 km/h per second
  * and reports when it stands. What it sends on a Pause was not recorded and is taken to be like a Stop. It has no safety key,
  * so do not pull one.
