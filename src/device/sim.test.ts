@@ -238,6 +238,8 @@ describe('the short check on a simulated sPad 500', () => {
     r.tm.setSpeed(2);
     await start(r);
     await run(30_000);
+    // The lowest speed goes out before Start, or the belt would set off for the 5 km/h it remembers
+    expect(r.writes.map(w => w.bytes).slice(0, 3)).toEqual([[OP.REQUEST_CONTROL], [OP.SET_SPEED, 100, 0], [OP.START]]);
     expect(Math.max(...speeds(r).map(s => s.kmh))).toBe(2);
     expect(r.sim.belt.speed).toBe(2);
   });
@@ -252,6 +254,23 @@ describe('the short check on a simulated sPad 500', () => {
     expect(r.writes[before]!.bytes).toEqual(STOP);
     expect(r.writes.slice(before).some(w => w.bytes[0] === OP.SET_SPEED || w.bytes[0] === OP.START)).toBe(false);
     expect(r.sim.belt.speed).toBe(0);
+  });
+
+  // Known fault: the library takes a 0f without a stop report as over after 10 s, and from 6 km/h the belt needs longer
+  it.fails('stop at the treadmill from 6 km/h, then a lower speed: nothing is sent while the belt still slows down (ftms-treadmill#62)', async () => {
+    const r = await rig();
+    await start(r, 6);
+    await run(30_000);
+    expect(r.sim.belt.speed).toBe(6);
+    r.sim.belt.stop('stop');
+    await run(1000);
+    r.tm.setSpeed(4);
+    const whileMoving: number[][] = [];
+    for (let i = 0, seen = r.writes.length; i < 150; i++, seen = r.writes.length) {
+      await run(100);
+      if (r.sim.belt.speed > 0) whileMoving.push(...r.writes.slice(seen).map(w => w.bytes).filter(b => b[0] === OP.SET_SPEED));
+    }
+    expect(whileMoving).toEqual([]);
   });
 
   it('pause, then start: back to the speed before in steps, from the lowest one', async () => {
@@ -293,7 +312,7 @@ describe('SPAD500, the measured behaviour', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('reports a stop 6 s late and reports the start speed during the countdown', async () => {
+  it('reports a stop only once the belt stands, and the start speed during the countdown', async () => {
     const sim = new SimulatorAdapter(SPAD500);
     const machine: number[] = [];
     const data: number[] = [];
@@ -306,12 +325,15 @@ describe('SPAD500, the measured behaviour', () => {
     sim.belt.start();
     await run(1000);
     expect(data.at(-1)).toBe(1);
-    await run(5000);
+    await run(3000);
+    sim.belt.setTarget(3);
+    await run(10_000);
     sim.belt.stop('stop');
-    await run(5000);
+    await run(5500);
     expect(machine).toEqual([0x04]);
     await run(1000);
     expect(machine).toEqual([0x04, 0x02]);
+    expect(sim.belt.speed).toBe(0);
     sim.dispose();
   });
 

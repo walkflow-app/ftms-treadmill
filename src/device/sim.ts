@@ -23,20 +23,23 @@ export interface SimOptions {
   connectDelayMs: number;
   writeDelayMs: number;
   version: string;
-  /** Machine Status "stopped" / "paused" comes this long after the Stop or Pause */
-  stopStatusDelayMs: number;
+  /** How fast the belt slows down after a Stop or Pause, km/h per second; without it twice `accel` */
+  stopDecel?: number;
+  /** Machine Status "stopped" / "paused" comes only once the belt stands */
+  reportsStopWhenStanding: boolean;
   /** Training Status Post-Workout (0f) at once on a Stop or Pause, in place of Idle */
-  postWorkoutHint: boolean;
+  postWorkoutOnStop: boolean;
   /** Set Speed during the start countdown is answered OK and does nothing */
   ignoresSpeedInCountdown: boolean;
-  /** The lowest speed is reported during the countdown, the first reading of it before the countdown's Training Status */
+  /** The lowest speed is reported during the countdown, the first reading of it before the countdown's Training Status. This
+   * is the suspected cause of a fault seen on a sPad 500, not seen in a log */
   reportsSpeedInCountdown: boolean;
   /** Start runs up to the last Set Speed by itself, also one of an earlier run or one set while standing */
   remembersSpeed: boolean;
   /** A new target speed is told as Machine Status 05 */
   reportsTarget: boolean;
   /** Set Inclination while the belt does not run is answered OK and does nothing */
-  inclineOnlyRunning: boolean;
+  inclineOnlyWhileRunning: boolean;
 }
 
 const DEFAULTS: SimOptions = {
@@ -52,29 +55,32 @@ const DEFAULTS: SimOptions = {
   connectDelayMs: 300,
   writeDelayMs: 20,
   version: 'dev',
-  stopStatusDelayMs: 0,
-  postWorkoutHint: false,
+  reportsStopWhenStanding: false,
+  postWorkoutOnStop: false,
   ignoresSpeedInCountdown: false,
   reportsSpeedInCountdown: false,
   remembersSpeed: false,
   reportsTarget: true,
-  inclineOnlyRunning: false,
+  inclineOnlyWhileRunning: false,
 };
 
 /**
  * A Sportstech sPad 500 as measured (walkflow's HARDWARE-TESTS.md, *What we know*): `new SimulatorAdapter(SPAD500)`.
- * The stop report took 4 to 11 s on the real one, here always 6 s. It has no safety key, so do not pull one.
+ * The stop report took about 5 s from 2 km/h and 11 s from 6 km/h on the real one: here the belt slows by 0.5 km/h per second
+ * and reports when it stands. What it sends on a Pause was not recorded and is taken to be like a Stop. It has no safety key,
+ * so do not pull one.
  */
 export const SPAD500: Readonly<Partial<SimOptions>> = Object.freeze({
-  inclRange: [0, 5, 1] as SimOptions['inclRange'],
+  inclRange: Object.freeze([0, 5, 1]) as SimOptions['inclRange'],
   countdownMs: 3000,
-  stopStatusDelayMs: 6000,
-  postWorkoutHint: true,
+  stopDecel: 0.5,
+  reportsStopWhenStanding: true,
+  postWorkoutOnStop: true,
   ignoresSpeedInCountdown: true,
   reportsSpeedInCountdown: true,
   remembersSpeed: true,
   reportsTarget: false,
-  inclineOnlyRunning: true,
+  inclineOnlyWhileRunning: true,
 });
 
 type BeltState = 'stopped' | 'countdown' | 'running' | 'paused';
@@ -94,11 +100,13 @@ export class SimulatedBelt {
   kcal = 0;
   private countdownLeft = 0;
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** called on state changes (Machine Status, Training Status) */
+  /** A stop still to be reported, once the belt stands */
+  private unreportedStop: number[] | null = null;
+  /** called on state changes (Machine Status, Training Status); this and the two below are set by the adapter */
   onMachineStatus: ((bytes: number[]) => void) | null = null;
   onTrainingStatus: ((bytes: number[]) => void) | null = null;
   /** called when a reading is due out of turn */
-  onReading: (() => void) | null = null;
+  onTreadmillData: (() => void) | null = null;
 
   constructor(readonly opts: SimOptions) {}
 
@@ -111,11 +119,13 @@ export class SimulatedBelt {
       if (!this.opts.remembersSpeed || this.target === 0) this.target = this.opts.speedRange[0];
     }
     this.state = 'countdown';
+    // A belt that never stood reports no stop
+    this.unreportedStop = null;
     this.countdownLeft = this.opts.countdownMs;
     this.onMachineStatus?.([0x04]);
     if (this.opts.reportsSpeedInCountdown) {
       this.speed = this.opts.speedRange[0];
-      this.onReading?.();
+      this.onTreadmillData?.();
     }
     this.onTrainingStatus?.([0x00, 0x0e]);
     this.ensureTimer();
@@ -124,16 +134,17 @@ export class SimulatedBelt {
   stop(kind: 'stop' | 'pause' | 'safety-key') {
     if (this.state === 'stopped' && kind !== 'safety-key') return;
     this.state = kind === 'pause' ? 'paused' : 'stopped';
-    this.onTrainingStatus?.([0x00, this.opts.postWorkoutHint && kind !== 'safety-key' ? 0x0f : 0x01]);
-    if (kind === 'safety-key') { this.speed = 0; this.onMachineStatus?.([0x03]); }
-    else this.reportStop([0x02, kind === 'pause' ? 0x02 : 0x01]);
+    const hint = this.opts.postWorkoutOnStop && kind !== 'safety-key';
+    // Post-Workout comes before the stop report, Idle after it
+    if (hint) this.onTrainingStatus?.([0x00, 0x0f]);
+    if (kind === 'safety-key') { this.speed = 0; this.unreportedStop = null; this.onMachineStatus?.([0x03]); }
+    else {
+      const status = [0x02, kind === 'pause' ? 0x02 : 0x01];
+      if (this.opts.reportsStopWhenStanding) this.unreportedStop = status;
+      else this.onMachineStatus?.(status);
+    }
+    if (!hint) this.onTrainingStatus?.([0x00, 0x01]);
     this.ensureTimer();
-  }
-
-  /** The stop is told at once, or late like a real treadmill does (also when a new Start came meanwhile) */
-  private reportStop(status: number[]) {
-    if (this.opts.stopStatusDelayMs === 0) this.onMachineStatus?.(status);
-    else setTimeout(() => this.onMachineStatus?.(status), this.opts.stopStatusDelayMs);
   }
 
   setTarget(kmh: number) {
@@ -143,7 +154,7 @@ export class SimulatedBelt {
   }
 
   setIncline(pct: number) {
-    if (this.opts.inclineOnlyRunning && this.state !== 'running') return;
+    if (this.opts.inclineOnlyWhileRunning && this.state !== 'running') return;
     this.incline = pct;
     this.onMachineStatus?.([0x06, ...le16(pct * 10)]);
   }
@@ -168,7 +179,9 @@ export class SimulatedBelt {
     }
     const held = this.opts.reportsSpeedInCountdown ? this.opts.speedRange[0] : 0;
     const goal = this.state === 'running' ? this.target : this.state === 'countdown' ? held : 0;
-    const maxDelta = (this.state === 'running' ? this.opts.accel : this.opts.accel * 2) * dt;
+    const slowing = this.state === 'stopped' || this.state === 'paused';
+    const rate = this.state === 'running' ? this.opts.accel : (slowing ? this.opts.stopDecel : undefined) ?? this.opts.accel * 2;
+    const maxDelta = rate * dt;
     const d = goal - this.speed;
     this.speed = Math.abs(d) <= maxDelta ? goal : this.speed + Math.sign(d) * maxDelta;
     if (this.speed < 0.01) this.speed = 0;
@@ -176,6 +189,10 @@ export class SimulatedBelt {
     this.dist += meters;
     this.kcal += meters * 0.05; // rough estimate, demo only
     if (this.state === 'running') this.elapsed += dt;
+    if (this.unreportedStop && this.speed === 0) {
+      this.onMachineStatus?.(this.unreportedStop);
+      this.unreportedStop = null;
+    }
     if (this.state === 'stopped' && this.speed === 0 && !this.keepAlive) this.dispose();
   }
 
@@ -203,7 +220,7 @@ class SimDevice implements BleDevice {
       this.belt.touch();
       this.belt.onMachineStatus = b => this.notify(FTMS_SERVICE, CH.machineStatus, b);
       this.belt.onTrainingStatus = b => this.notify(FTMS_SERVICE, CH.trainingStatus, b);
-      this.belt.onReading = () => this.sendData();
+      this.belt.onTreadmillData = () => this.sendData();
       this.notifyTimer = setInterval(() => this.sendData(), this.opts.notifyMs);
       resolve();
     }, this.opts.connectDelayMs));
@@ -218,7 +235,7 @@ class SimDevice implements BleDevice {
     this.subs.clear();
     this.belt.onMachineStatus = null;
     this.belt.onTrainingStatus = null;
-    this.belt.onReading = null;
+    this.belt.onTreadmillData = null;
     this.belt.keepAlive = false;
     this.belt.touch(); // the belt keeps running, and so do the physics
     const cb = this.disconnectCb;

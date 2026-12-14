@@ -348,8 +348,8 @@ describe('agent pipeline: what happens next', () => {
     expect(state(s => { s.pr.labels = ['needs-maintainer']; }).action).toBe('skip');
   });
 
-  it('labels a safety change needs-hardware', () => {
-    expect(state(s => { s.files = safetyFiles; }).addLabels).toEqual(['needs-hardware']);
+  it('does not set needs-hardware by itself', () => {
+    expect(state(s => { s.files = safetyFiles; }).addLabels).toEqual([]);
     expect(state().addLabels).toEqual([]);
   });
 
