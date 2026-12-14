@@ -20,7 +20,7 @@ export function checkSafetyGate({ files, title }) {
   if (safety.length && !isSafetyTitle)
     warnings.push(`Safety code changed but the title is not "safety(…)": fine for a refactor that changes no behaviour, otherwise use the safety type.`);
   if (safety.length || isSafetyTitle)
-    warnings.push("Name in the pull request what has to be checked on a treadmill (walkflow's HARDWARE-TESTS.md) before a release with this change is published.");
+    warnings.push("Belt code: the short check on a treadmill (walkflow's HARDWARE-TESTS.md) comes before this is published. Name in the pull request only what a treadmill alone can show beyond it.");
   return { errors, warnings };
 }
 

@@ -23,8 +23,8 @@ For each promise the diff touches, answer:
    A changed promise must change its test and LIBRARY.md, and the commit must be `safety` and at least a minor version.
 4. **API.** Does an option or default make the library less safe for a user who does not read the docs (an opt-out of a
    safety rule, a new default)?
-5. **Hardware.** What only a treadmill can show: name the checks with expected log lines and bytes for walkflow's
-   HARDWARE-TESTS.md.
+5. **Hardware.** What a test against the simulated treadmill (`src/device/sim.ts`, with its `SPAD500` behaviour) can show is
+   tested there. Name only what a treadmill alone can show, with what to watch.
 
 Report: one line first, the verdict, then the findings, most serious first, with file and line,
 what can happen on the belt, and the fix. Say what you could not check.

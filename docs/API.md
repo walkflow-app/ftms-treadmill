@@ -669,6 +669,30 @@ sim.dispose();
 | `tickMs`, `notifyMs` | `100`, `1000` | how often the belt moves on, how often it reports |
 | `connectDelayMs`, `writeDelayMs` | `300`, `20` | how long connecting and a write take |
 | `version` | `'dev'` | the firmware it reports |
+| `stopStatusDelayMs` | `0` | Machine Status "stopped" or "paused" comes this long after the Stop or Pause |
+| `postWorkoutHint` | `false` | Training Status Post-Workout (`0f`) at once on a Stop or Pause, in place of Idle |
+| `ignoresSpeedInCountdown` | `false` | a Set Speed during the countdown is answered OK and does nothing |
+| `reportsSpeedInCountdown` | `false` | the lowest speed is reported during the countdown, the first reading before the countdown's status |
+| `remembersSpeed` | `false` | Start runs up to the last Set Speed by itself |
+| `reportsTarget` | `true` | a new target speed is told as Machine Status `05` |
+| `inclineOnlyRunning` | `false` | Set Inclination while the belt does not run is answered OK and does nothing |
+
+#### `SPAD500`
+
+Options that behave like a measured walking pad (Sportstech sPad 500): a late stop report with an early Post-Workout, speeds
+ignored during the countdown, a remembered speed, no Machine Status `05`, incline only while running, levels 0 to 5. It has no
+safety key. Test against it what rests on how a real treadmill behaves:
+
+```ts
+import { createTreadmill } from 'ftms-treadmill';
+import { SimulatorAdapter, SPAD500 } from 'ftms-treadmill/sim';
+
+const sim = new SimulatorAdapter(SPAD500);
+const tm = createTreadmill();
+await tm.connect(sim);
+await tm.start();
+sim.dispose();
+```
 
 #### `SimulatedBelt`
 

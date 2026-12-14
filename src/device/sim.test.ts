@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TreadmillClient, type TreadmillEvents } from './ble.ts';
 import type { Notice } from '../protocol/notice.ts';
-import { cmdPause, cmdRequestControl, cmdSetInclination, cmdSetSpeed, cmdStart, cmdStop, OP, parseMachineStatus, type ControlPointResponse, type TreadmillData } from '../protocol/ftms.ts';
+import { cmdPause, cmdRequestControl, cmdSetInclination, cmdSetSpeed, cmdStart, cmdStop, CH, FTMS_SERVICE, OP, parseMachineStatus, parseTreadmillData, type ControlPointResponse, type TreadmillData } from '../protocol/ftms.ts';
 import { inclineSupport } from '../safety/incline.ts';
-import { SimulatorAdapter } from './sim.ts';
+import { SimulatorAdapter, SPAD500 } from './sim.ts';
+import { createTreadmill } from '../index.ts';
 
 /** Control Point result codes (FTMS) */
 const RESULT_OK = 1, INVALID_PARAMETER = 3, NOT_PERMITTED = 5;
@@ -162,5 +163,166 @@ describe('Simulator + TreadmillClient', () => {
     expect((await p).hasHeartRate).toBe(true);
     await vi.advanceTimersByTimeAsync(1000);
     expect(ev.heartRate).toHaveBeenCalled();
+  });
+});
+
+// The short check of walkflow's HARDWARE-TESTS.md, against a treadmill that behaves like the measured sPad 500: the library
+// with every byte it writes recorded. What passes here still has to be seen once on the real one when the bytes change.
+
+const STOP = [OP.STOP_PAUSE, 0x01];
+
+async function rig(limit = 6) {
+  const tm = createTreadmill({ speedLimit: limit, maxStep: 0.5 });
+  const sim = new SimulatorAdapter(SPAD500);
+  const writes: { at: number; bytes: number[] }[] = [];
+  const trainingStatus: number[] = [];
+  const requestDevice = sim.requestDevice.bind(sim);
+  sim.requestDevice = async () => {
+    const device = await requestDevice();
+    const write = device.write.bind(device);
+    device.write = (service, characteristic, data) => { writes.push({ at: Date.now(), bytes: [...data] }); return write(service, characteristic, data); };
+    const subscribe = device.subscribe.bind(device);
+    device.subscribe = (service, characteristic, cb) => subscribe(service, characteristic, dv => {
+      if (service === FTMS_SERVICE && characteristic === CH.trainingStatus) trainingStatus.push(dv.getUint8(1));
+      cb(dv);
+    });
+    return device;
+  };
+  const connecting = tm.connect(sim);
+  await run(2000);
+  await connecting;
+  writes.length = 0;
+  return { tm, sim, writes, trainingStatus };
+}
+
+const run = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+type Rig = Awaited<ReturnType<typeof rig>>;
+const speeds = (r: Rig) => r.writes.filter(w => w.bytes[0] === OP.SET_SPEED).map(w => ({ at: w.at, kmh: (w.bytes[1]! | (w.bytes[2]! << 8)) / 100 }));
+
+/** A command with its write: the fake clock has to move for it to be answered */
+async function press(command: Promise<unknown>) {
+  await run(100);
+  await command;
+}
+
+async function start(r: Rig, kmh?: number) {
+  if (kmh !== undefined) r.tm.setSpeed(kmh);
+  const started = r.tm.start();
+  await run(1000);
+  await started;
+}
+
+describe('the short check on a simulated sPad 500', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('start: the lowest speed first, nothing faster during the countdown, then steps of at most 0.5 km/h', async () => {
+    const r = await rig();
+    await start(r, 3);
+    await run(1000);
+    expect(speeds(r).map(s => s.kmh)).toEqual([1]);
+    await run(20_000);
+    expect(speeds(r).map(s => s.kmh)).toEqual([1, 1.5, 2, 2.5, 3]);
+    const at = speeds(r).slice(1).map(s => s.at);
+    expect(at.slice(1).every((t, i) => t - at[i]! >= 1500)).toBe(true);
+    expect(r.sim.belt.speed).toBe(3);
+  });
+
+  it('start after a faster run: the belt does not run up to the speed it remembers', async () => {
+    const r = await rig();
+    await start(r, 5);
+    await run(30_000);
+    await press(r.tm.stop());
+    await run(15_000);
+    r.writes.length = 0;
+    r.tm.setSpeed(2);
+    await start(r);
+    await run(30_000);
+    expect(Math.max(...speeds(r).map(s => s.kmh))).toBe(2);
+    expect(r.sim.belt.speed).toBe(2);
+  });
+
+  it('stop during the ramp: the Stop goes out at once and no speed follows, also while the status is late', async () => {
+    const r = await rig();
+    await start(r, 6);
+    await run(5000);
+    const before = r.writes.length;
+    await press(r.tm.stop());
+    await run(20_000);
+    expect(r.writes[before]!.bytes).toEqual(STOP);
+    expect(r.writes.slice(before).some(w => w.bytes[0] === OP.SET_SPEED || w.bytes[0] === OP.START)).toBe(false);
+    expect(r.sim.belt.speed).toBe(0);
+  });
+
+  it('pause, then start: back to the speed before in steps, from the lowest one', async () => {
+    const r = await rig();
+    await start(r, 3);
+    await run(30_000);
+    await press(r.tm.pause());
+    await run(15_000);
+    r.writes.length = 0;
+    await start(r);
+    await run(30_000);
+    expect(speeds(r).map(s => s.kmh)).toEqual([1, 1.5, 2, 2.5, 3]);
+  });
+
+  it('limit: nothing above it is ever sent', async () => {
+    const r = await rig(4);
+    await start(r, 8);
+    await run(40_000);
+    r.tm.setSpeed(8);
+    await run(10_000);
+    expect(Math.max(...speeds(r).map(s => s.kmh))).toBe(4);
+    expect(r.sim.belt.speed).toBe(4);
+  });
+
+  it('stop at the treadmill during the ramp: known at once from 0f, and nothing starts the belt again', async () => {
+    const r = await rig();
+    await start(r, 6);
+    await run(5000);
+    const before = r.writes.length;
+    r.sim.belt.stop('stop');
+    await run(30_000);
+    expect(r.trainingStatus).toContain(0x0f);
+    expect(r.writes.slice(before).some(w => w.bytes[0] === OP.SET_SPEED || w.bytes[0] === OP.START)).toBe(false);
+    expect(r.sim.belt.speed).toBe(0);
+  });
+});
+
+describe('SPAD500, the measured behaviour', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('reports a stop 6 s late and reports the start speed during the countdown', async () => {
+    const sim = new SimulatorAdapter(SPAD500);
+    const machine: number[] = [];
+    const data: number[] = [];
+    const device = await sim.requestDevice();
+    const connecting = device.connect();
+    await run(500);
+    await connecting;
+    await device.subscribe(FTMS_SERVICE, CH.machineStatus, dv => machine.push(dv.getUint8(0)));
+    await device.subscribe(FTMS_SERVICE, CH.treadmillData, dv => data.push(parseTreadmillData(dv).speed ?? -1));
+    sim.belt.start();
+    await run(1000);
+    expect(data.at(-1)).toBe(1);
+    await run(5000);
+    sim.belt.stop('stop');
+    await run(5000);
+    expect(machine).toEqual([0x04]);
+    await run(1000);
+    expect(machine).toEqual([0x04, 0x02]);
+    sim.dispose();
+  });
+
+  it('ignores a speed during the countdown, an incline while standing, and remembers the speed', () => {
+    const { belt } = new SimulatorAdapter(SPAD500);
+    belt.setIncline(3);
+    expect(belt.incline).toBe(0);
+    belt.setTarget(4);
+    belt.start();
+    belt.setTarget(2);
+    expect(belt.target).toBe(4);
+    belt.dispose();
   });
 });

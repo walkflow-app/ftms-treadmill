@@ -1,7 +1,7 @@
 // Simulated FTMS treadmill for demo mode and tests. Implements BleAdapter/BleDevice at GATT level
 // and speaks real FTMS bytes, so parser, client and queue run exactly as with hardware.
-// The behaviour is plausible, not measured. In particular, the simulated belt keeps running when the
-// connection drops (the dangerous assumption from the project brief).
+// By default the behaviour is plausible, not measured; SPAD500 adds what was measured on a real walking pad. In both, the
+// simulated belt keeps running when the connection drops (the dangerous assumption from the project brief, not measured).
 
 import type { BleAdapter, BleAvailability, BleDevice, Uuid } from './ble.ts';
 import { buildTreadmillData, CH, DEVINFO_CH, DEVINFO_SERVICE, FTMS_SERVICE, HR_SERVICE, OP } from '../protocol/ftms.ts';
@@ -23,6 +23,20 @@ export interface SimOptions {
   connectDelayMs: number;
   writeDelayMs: number;
   version: string;
+  /** Machine Status "stopped" / "paused" comes this long after the Stop or Pause */
+  stopStatusDelayMs: number;
+  /** Training Status Post-Workout (0f) at once on a Stop or Pause, in place of Idle */
+  postWorkoutHint: boolean;
+  /** Set Speed during the start countdown is answered OK and does nothing */
+  ignoresSpeedInCountdown: boolean;
+  /** The lowest speed is reported during the countdown, the first reading of it before the countdown's Training Status */
+  reportsSpeedInCountdown: boolean;
+  /** Start runs up to the last Set Speed by itself, also one of an earlier run or one set while standing */
+  remembersSpeed: boolean;
+  /** A new target speed is told as Machine Status 05 */
+  reportsTarget: boolean;
+  /** Set Inclination while the belt does not run is answered OK and does nothing */
+  inclineOnlyRunning: boolean;
 }
 
 const DEFAULTS: SimOptions = {
@@ -38,7 +52,30 @@ const DEFAULTS: SimOptions = {
   connectDelayMs: 300,
   writeDelayMs: 20,
   version: 'dev',
+  stopStatusDelayMs: 0,
+  postWorkoutHint: false,
+  ignoresSpeedInCountdown: false,
+  reportsSpeedInCountdown: false,
+  remembersSpeed: false,
+  reportsTarget: true,
+  inclineOnlyRunning: false,
 };
+
+/**
+ * A Sportstech sPad 500 as measured (walkflow's HARDWARE-TESTS.md, *What we know*): `new SimulatorAdapter(SPAD500)`.
+ * The stop report took 4 to 11 s on the real one, here always 6 s. It has no safety key, so do not pull one.
+ */
+export const SPAD500: Readonly<Partial<SimOptions>> = Object.freeze({
+  inclRange: [0, 5, 1] as SimOptions['inclRange'],
+  countdownMs: 3000,
+  stopStatusDelayMs: 6000,
+  postWorkoutHint: true,
+  ignoresSpeedInCountdown: true,
+  reportsSpeedInCountdown: true,
+  remembersSpeed: true,
+  reportsTarget: false,
+  inclineOnlyRunning: true,
+});
 
 type BeltState = 'stopped' | 'countdown' | 'running' | 'paused';
 
@@ -60,6 +97,8 @@ export class SimulatedBelt {
   /** called on state changes (Machine Status, Training Status) */
   onMachineStatus: ((bytes: number[]) => void) | null = null;
   onTrainingStatus: ((bytes: number[]) => void) | null = null;
+  /** called when a reading is due out of turn */
+  onReading: (() => void) | null = null;
 
   constructor(readonly opts: SimOptions) {}
 
@@ -69,11 +108,15 @@ export class SimulatedBelt {
     if (this.state === 'running' || this.state === 'countdown') return;
     if (this.state === 'stopped') {
       this.dist = 0; this.elapsed = 0; this.kcal = 0;
-      this.target = this.opts.speedRange[0];
+      if (!this.opts.remembersSpeed || this.target === 0) this.target = this.opts.speedRange[0];
     }
     this.state = 'countdown';
     this.countdownLeft = this.opts.countdownMs;
     this.onMachineStatus?.([0x04]);
+    if (this.opts.reportsSpeedInCountdown) {
+      this.speed = this.opts.speedRange[0];
+      this.onReading?.();
+    }
     this.onTrainingStatus?.([0x00, 0x0e]);
     this.ensureTimer();
   }
@@ -81,18 +124,26 @@ export class SimulatedBelt {
   stop(kind: 'stop' | 'pause' | 'safety-key') {
     if (this.state === 'stopped' && kind !== 'safety-key') return;
     this.state = kind === 'pause' ? 'paused' : 'stopped';
+    this.onTrainingStatus?.([0x00, this.opts.postWorkoutHint && kind !== 'safety-key' ? 0x0f : 0x01]);
     if (kind === 'safety-key') { this.speed = 0; this.onMachineStatus?.([0x03]); }
-    else this.onMachineStatus?.([0x02, kind === 'pause' ? 0x02 : 0x01]);
-    this.onTrainingStatus?.([0x00, 0x01]);
+    else this.reportStop([0x02, kind === 'pause' ? 0x02 : 0x01]);
     this.ensureTimer();
   }
 
+  /** The stop is told at once, or late like a real treadmill does (also when a new Start came meanwhile) */
+  private reportStop(status: number[]) {
+    if (this.opts.stopStatusDelayMs === 0) this.onMachineStatus?.(status);
+    else setTimeout(() => this.onMachineStatus?.(status), this.opts.stopStatusDelayMs);
+  }
+
   setTarget(kmh: number) {
+    if (this.opts.ignoresSpeedInCountdown && this.state === 'countdown') return;
     this.target = kmh;
-    this.onMachineStatus?.([0x05, ...le16(kmh * 100)]);
+    if (this.opts.reportsTarget) this.onMachineStatus?.([0x05, ...le16(kmh * 100)]);
   }
 
   setIncline(pct: number) {
+    if (this.opts.inclineOnlyRunning && this.state !== 'running') return;
     this.incline = pct;
     this.onMachineStatus?.([0x06, ...le16(pct * 10)]);
   }
@@ -115,7 +166,8 @@ export class SimulatedBelt {
         this.onTrainingStatus?.([0x00, 0x0d]);
       }
     }
-    const goal = this.state === 'running' ? this.target : 0;
+    const held = this.opts.reportsSpeedInCountdown ? this.opts.speedRange[0] : 0;
+    const goal = this.state === 'running' ? this.target : this.state === 'countdown' ? held : 0;
     const maxDelta = (this.state === 'running' ? this.opts.accel : this.opts.accel * 2) * dt;
     const d = goal - this.speed;
     this.speed = Math.abs(d) <= maxDelta ? goal : this.speed + Math.sign(d) * maxDelta;
@@ -151,6 +203,7 @@ class SimDevice implements BleDevice {
       this.belt.touch();
       this.belt.onMachineStatus = b => this.notify(FTMS_SERVICE, CH.machineStatus, b);
       this.belt.onTrainingStatus = b => this.notify(FTMS_SERVICE, CH.trainingStatus, b);
+      this.belt.onReading = () => this.sendData();
       this.notifyTimer = setInterval(() => this.sendData(), this.opts.notifyMs);
       resolve();
     }, this.opts.connectDelayMs));
@@ -165,6 +218,7 @@ class SimDevice implements BleDevice {
     this.subs.clear();
     this.belt.onMachineStatus = null;
     this.belt.onTrainingStatus = null;
+    this.belt.onReading = null;
     this.belt.keepAlive = false;
     this.belt.touch(); // the belt keeps running, and so do the physics
     const cb = this.disconnectCb;
