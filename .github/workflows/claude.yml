@@ -1,8 +1,8 @@
 name: Claude
 
-# Claude on request: "@claude …" in an issue, a pull request or a review comment (from someone with write access), the
-# label `agent-ready` on an issue, or dispatch.yml starting a task (workflow_dispatch with the issue number). A task of a
-# feature starts only when the feature is approved and its blockers are closed (scripts/feature-gate.mjs). It works by
+# Claude on request: "@claude …" in an issue, a pull request or a review comment (from someone with write access), or the
+# label `agent-ready` on an issue (bugs and small fixes; features are built in a session). The label builds no Feature issue
+# and none labelled `needs-maintainer`, `stuck` or `hold`. It works by
 # CLAUDE.md, on a branch claude/…, and opens a pull request; `main` takes changes only through pull requests, so nothing
 # reaches it without a merge. Belt code (the list SAFETY in scripts/paths.mjs) is built like any other issue, test first, with the
 # safety reviewer; the pipeline then reviews it, and the treadmill check comes once before the release.
@@ -16,12 +16,6 @@ on:
     types: [submitted]
   issues:
     types: [labeled]
-  workflow_dispatch:
-    inputs:
-      issue:
-        description: The issue to build
-        required: true
-        type: number
 
 permissions:
   contents: write
@@ -36,22 +30,15 @@ jobs:
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
       (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
-      (github.event_name == 'issues' && github.event.label.name == 'agent-ready') ||
-      github.event_name == 'workflow_dispatch')
+      (github.event_name == 'issues' && github.event.label.name == 'agent-ready' && github.event.issue.type.name != 'Feature' &&
+      !contains(github.event.issue.labels.*.name, 'needs-maintainer') && !contains(github.event.issue.labels.*.name, 'stuck') &&
+      !contains(github.event.issue.labels.*.name, 'hold')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # An issue to build: not `needs-maintainer`, `stuck` or `hold`, no open blocker, and for a task of a feature an
-      # approved feature. If not, `agent-ready` comes off and the issue says why.
-      - name: Feature gate
-        if: github.event_name == 'issues' || github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE: ${{ github.event.issue.number || inputs.issue }}
-        run: node scripts/feature-gate.mjs check "$ISSUE" --undo
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -82,15 +69,6 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           label_trigger: agent-ready
-          # dispatch.yml starts a task with the workflow token; only this repository's workflows can do that
-          allowed_bots: ${{ github.event_name == 'workflow_dispatch' && 'github-actions' || '' }}
-          prompt: >-
-            ${{ github.event_name == 'workflow_dispatch' && format('Build issue #{0} of {1}. Read it with its comments
-            (gh issue view {0} --comments) and, if it is a task of a feature, the Feature issue it links to: that is the
-            spec. Build only what the task asks for, on a branch claude/issue-{0}, and open a pull request whose description
-            says Closes #{0}. A small gap (a detail, a name, a place in the code) you decide yourself, and say so in the pull request.
-            Only a material gap (scope, non-goals, what a person sees) you do not guess: comment on the issue a line starting
-            with Spec gap:, what is missing and your proposal, then a line Stop: material spec gap, and stop.', inputs.issue, github.repository) || '' }}
           # Read, Grep and Glob are not listed on purpose (see triage.yml). For "@claude" and the label the action allows them again itself,
           # so there only the deny list protects. It leaves /tmp open (pictures of the issue are saved there); CI logs of the action are lost.
           claude_args: |

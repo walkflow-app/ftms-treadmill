@@ -58,7 +58,6 @@
       "Bash(gh project item-add *)",
       "Bash(gh workflow run agent-pipeline.yml*)",
       "Bash(gh workflow run agent-fix.yml*)",
-      "Bash(gh workflow run dispatch.yml*)",
       "Bash(gh run rerun *)",
       "Bash(git push -u origin docs/*)",
       "Bash(git push -u origin feat/*)",
