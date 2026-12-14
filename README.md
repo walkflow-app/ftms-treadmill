@@ -94,7 +94,7 @@ the version and the changelog. Code that decides what is sent to the treadmill (
 job `safety-gate` fails a pull request that changes it without changing a test), and a release with such a change is checked
 on a real treadmill before it is published. How releases work: [docs/LIBRARY.md](https://github.com/walkflow-app/ftms-treadmill/blob/main/docs/LIBRARY.md#packaging).
 `main` takes changes only through pull requests with CI green. Rules for AI agents are in `CLAUDE.md`, the commands they may
-run in `.claude/settings.json`, their skills (release, specs) and reviewers (safety, API) in `.claude/`.
+run in `.claude/settings.json`, their skill (release) and reviewers (safety, API) in `.claude/`.
 
 ## Agents on GitHub
 
