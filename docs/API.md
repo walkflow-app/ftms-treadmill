@@ -672,6 +672,7 @@ sim.dispose();
 | `stopDecel` | twice `accel` | how fast the belt slows down after a Stop or Pause, km/h per second |
 | `reportsStopWhenStanding` | `false` | Machine Status "stopped" or "paused" comes only once the belt stands |
 | `postWorkoutOnStop` | `false` | Training Status Post-Workout (`0f`) at once on a Stop or Pause, in place of Idle |
+| `pauseReportMs` | none, reported like a Stop | a Pause, and a Stop during the countdown, are reported this many ms after the command as Machine Status, then Idle, without Post-Workout and without waiting for the belt to stand; a Stop of a moving belt is not changed |
 | `ignoresSpeedInCountdown` | `false` | a Set Speed during the countdown is answered OK and does nothing |
 | `reportsSpeedInCountdown` | `false` | the lowest speed is reported during the countdown, the first reading before the countdown's status (that order is suspected, not seen in a log) |
 | `remembersSpeed` | `false` | Start runs up to the last Set Speed by itself |
@@ -682,7 +683,8 @@ sim.dispose();
 
 Options that behave like a measured walking pad (Sportstech sPad 500): Post-Workout at once on a stop and the report once
 the belt stands (about 12 s from 6 km/h), speeds ignored during the countdown, a remembered speed, no Machine Status `05`,
-incline only while running, levels 0 to 5. It has no safety key. Combine it with other options as
+incline only while running, levels 0 to 5. A Pause, and a Stop during the countdown, are reported within about a second,
+without Post-Workout. It has no safety key. Combine it with other options as
 `{ ...SPAD500, heartRate: true }`. Test against it what rests on how a real treadmill behaves:
 
 ```ts
