@@ -5,7 +5,7 @@ What is being done on `ftms-treadmill`, what comes next, and what may come later
 2026-12-16.
 
 State: [0.5.0](https://github.com/walkflow-app/ftms-treadmill/releases/tag/v0.5.0) on npm; Walkflow 0.9.1 uses it. Checked on a
-Sportstech sPad 500.
+Sportstech sPad 500 (2026-12-16).
 
 ## Now
 
