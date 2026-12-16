@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/walkflow-app/ftms-treadmill/compare/v0.4.0...v0.5.0) (2026-12-16)
+
+
+### Safety
+
+* **governor:** hold the ramp during the countdown after a start from the app ([#79](https://github.com/walkflow-app/ftms-treadmill/issues/79)) ([9044cd9](https://github.com/walkflow-app/ftms-treadmill/commit/9044cd9bec4c47ecab901d01890ab11176f0926e))
+
+
+### Features
+
+* **sim:** a simulated sPad 500, so the treadmill's short check runs as tests ([#87](https://github.com/walkflow-app/ftms-treadmill/issues/87)) ([fecc27d](https://github.com/walkflow-app/ftms-treadmill/commit/fecc27de8eb60a10c4cc9920a940cf25f334f163))
+
 ## [0.4.0](https://github.com/walkflow-app/ftms-treadmill/compare/v0.3.0...v0.4.0) (2026-11-25)
 
 
