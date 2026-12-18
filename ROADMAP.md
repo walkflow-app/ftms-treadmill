@@ -2,9 +2,9 @@
 
 What is being done on `ftms-treadmill`, what comes next, and what may come later. The maintainer decides what moves into
 *Now*. The app that uses it has [its own roadmap](https://github.com/walkflow-app/walkflow/blob/main/ROADMAP.md). Last updated:
-2026-12-16.
+2026-12-18.
 
-State: [0.5.0](https://github.com/walkflow-app/ftms-treadmill/releases/tag/v0.5.0) on npm; Walkflow 0.9.1 uses it. Checked on a
+State: [0.5.0](https://github.com/walkflow-app/ftms-treadmill/releases/tag/v0.5.0) on npm; Walkflow 0.10.0 uses it. Checked on a
 Sportstech sPad 500 (2026-12-16).
 
 ## Now
