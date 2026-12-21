@@ -119,6 +119,35 @@ describe('SpeedGovernor', () => {
     return { gov, sent, logs };
   }
 
+  it('reset forgets what was measured, the wait after a stop and a countdown', () => {
+    const { gov } = make();
+    gov.noteMeasured(5);
+    expect(gov.base()).toBe(5);
+    gov.reset(true);
+    expect(gov.base()).toBe(1);
+    expect(gov.afterStop).toBe(true);
+    gov.reset();
+    expect(gov.afterStop).toBe(false);
+    gov.noteCountdown();
+    gov.request(2);
+    gov.noteMeasured(1);
+    expect(gov.holding).toBe(true);
+    gov.reset();
+    gov.request(2);
+    gov.noteMeasured(1);
+    expect(gov.holding).toBe(false);
+  });
+
+  it('a start speed the treadmill did not take is no Start under way: a 0e on a belt that runs holds nothing back', async () => {
+    const { gov, sent } = make({ fail: kmh => kmh === 1 });
+    expect(await gov.startSpeed()).toBe(false);
+    gov.noteMeasured(1);
+    gov.noteCountdown();
+    gov.request(2);
+    expect(gov.holding).toBe(false);
+    expect(sent.map(([, kmh]) => kmh)).toEqual([1, 1.5]);
+  });
+
   it('minimum interval is 1.5 s', () => {
     expect(RAMP_INTERVAL_MS).toBe(1500);
   });
