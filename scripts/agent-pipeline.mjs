@@ -89,8 +89,10 @@ const compatible = (a, b) => {
 };
 const isDev = e => !!(e?.dev || e?.devOptional);
 const nameOf = path => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+/** It names the systems or processors it is for; "all but one" (`!aix`) and `any` are no limit */
+const limits = list => [list ?? []].flat().some(v => v !== 'any' && !v.startsWith('!'));
 /** Installed only on some systems or processors, and only if it can be */
-const forPlatform = e => !!e.optional && !!(e.os?.length || e.cpu?.length);
+const forPlatform = e => !!e.optional && (limits(e.os) || limits(e.cpu));
 /**
  * One more platform of a package that is there (TypeScript for Android next to TypeScript for Linux): its scope had packages for
  * a platform before, and a package that was there asks for exactly this version. `was` and `is` are the packages of the lock files

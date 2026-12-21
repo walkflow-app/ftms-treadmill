@@ -553,7 +553,7 @@ describe('agent pipeline: dependency updates of Dependabot', () => {
     expect(add(android)).toBeNull();
     expect(add(android, { os: undefined, cpu: ['wasm32'] })).toBeNull();
     // Not optional, for every platform, nobody there asks for exactly this version
-    for (const more of [{ optional: undefined }, { os: undefined, cpu: undefined }, { os: [], cpu: [] }]) expect(add(android, more)).toMatch(/new package/);
+    for (const more of [{ optional: undefined }, { os: undefined, cpu: undefined }, { os: [], cpu: [] }, { os: ['!aix'], cpu: undefined }, { os: ['any'], cpu: undefined }]) expect(add(android, more)).toMatch(/new package/);
     for (const wants of [{}, { [android]: '^8.5.0' }, { [android]: '8.4.1' }]) expect(add(android, {}, wants)).toMatch(/new package/);
     // Another scope, a scope without platform packages, no scope
     for (const name of ['@other/android-arm64', '@plain/android-arm64', 'vite-android-arm64']) expect(add(name)).toMatch(/new package/);
@@ -562,7 +562,13 @@ describe('agent pipeline: dependency updates of Dependabot', () => {
     expect(add(android, { dev: undefined })).toMatch(/runtime/);
     expect(add(android, { resolved: 'https://example.org/x.tgz' })).toMatch(/somewhere else/);
     // Only a package that was there before can bring one, not another new one
-    expect(bumpProblem(both, old, side({ ...from.pkg.devDependencies, vite: '8.5.0' }, { 'node_modules/@vite/evil': entry('@vite/evil', '8.5.0', { optional: true, os: ['android'], optionalDependencies: { [android]: '8.5.0' } }),
+    expect(bumpProblem(both, old, side({ ...from.pkg.devDependencies, vite: '8.5.0' }, { ...parent('8.5.0', { '@vite/evil': '8.5.0' }),
+      'node_modules/@vite/evil': entry('@vite/evil', '8.5.0', { optional: true, os: ['android'], optionalDependencies: { [android]: '8.5.0' } }),
+      [`node_modules/${android}`]: entry(android, '8.5.0', { optional: true, os: ['android'] }) }))).toMatch(/android-arm64 is a new package/);
+    // Nor the lock file's own entry, which nothing compares with package.json
+    const dev = { ...from.pkg.devDependencies, vite: '8.5.0' };
+    expect(add(android, {}, {})).toMatch(/new package/);
+    expect(bumpProblem(both, old, side(dev, { '': { name: 'x', version: '1.0.0', devDependencies: dev, optionalDependencies: { [android]: '8.5.0' } },
       [`node_modules/${android}`]: entry(android, '8.5.0', { optional: true, os: ['android'] }) }))).toMatch(/new package/);
   });
 
