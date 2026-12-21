@@ -4,6 +4,7 @@
 // No texts and no DOM: what it has to say is a Notice code, the app says it in its language.
 
 import { cmdRequestControl, cmdSetInclination, cmdSetSpeed, hex, OP, parseTrainingStatus, type ControlPointResponse, type MachineEvent, type Range, type TreadmillData } from '../protocol/ftms.ts';
+import { RESULT } from '../protocol/codes.ts';
 import { TreadmillError, type ConsoleBlock, type Notice } from '../protocol/notice.ts';
 import { BeltPhaseTracker, MOVING_KMH, type BeltPhase } from '../safety/belt-phase.ts';
 import { clampIncline, inclineSupport } from '../safety/incline.ts';
@@ -190,8 +191,6 @@ export interface Treadmill {
 const SPEED_ANSWER_MS = 1000;
 /** How long a write that got no answer is remembered: a slow answer to it is still its own, not the next write's */
 const SPEED_WRITE_MEMORY_MS = 10_000;
-/** Control Point result code "Success" */
-const RESULT_OK = 1;
 
 /** Before the treadmill says otherwise */
 const DEFAULT_DEVICE_RANGE = { min: 1.0, max: 12.0 };
@@ -313,7 +312,7 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
     // A refusal is never matched: whoever waits for the start speed and has written it takes any refusal as its own (fails
     // closed: a ghost entry of a write that never went out, or a late order, cannot let a refused start speed through). Only a
     // success has to be the answer to that very write.
-    if (result === RESULT_OK) entry?.owner?.answered(result);
+    if (result === RESULT.OK) entry?.owner?.answered(result);
     else for (const l of speedListeners) if (l.armed) l.answered(result);
   }
   function expectSpeedAnswer() {

@@ -58,6 +58,10 @@ async function rig(opts: TreadmillOptions = {}) {
   dev.writes = [];
   return { tm, dev, adapter, notices, info };
 }
+/** The Set Speed commands the treadmill got */
+const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
+/** Time passes for the clock of the library and for its timers (needs fake timers) */
+const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
 
 describe('connecting', () => {
   it('reads the treadmill, asks for control and takes over its speed range', async () => {
@@ -944,7 +948,6 @@ describe('raw commands (experiment console)', () => {
 
 describe('nothing is set while the belt coasts down after a stop (#25)', () => {
   const flush = () => new Promise(r => setTimeout(r, 5));
-  const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
 
   async function coasting(how: 'stop' | 'pause' | 'machine-stopped' | 'safety-key' | 'raw-stop') {
     const r = await rig();
@@ -1189,10 +1192,6 @@ describe('nothing is set while the belt coasts down after a stop (#25)', () => {
 });
 
 describe('a stop at the treadmill is learned from Training Status 0f, before its Machine Status (#39)', () => {
-  const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
-  /** Time passes for the clock of the library and for its timers */
-  const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
-
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -1520,9 +1519,6 @@ describe('a stop at the treadmill is learned from Training Status 0f, before its
 });
 
 describe('a raw Set Speed keeps the step and the interval of the ramp (promise 2)', () => {
-  const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
-  /** Time passes for the clock of the library and for its timers */
-  const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
   const RAW_3_5 = [0x02, 0x5e, 0x01];
 
   beforeEach(() => { vi.useFakeTimers(); });
@@ -1657,9 +1653,6 @@ describe('a raw Start is a start under way', () => {
 });
 
 describe('a limit lowered while the belt coasts down asks for no speed', () => {
-  const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
-  const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
-
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -1806,7 +1799,6 @@ describe('a limit lowered while the belt ramps down', () => {
   afterEach(() => { vi.useRealTimers(); });
 
   it('goes out in one command, and the slower speed asked for stays the target', async () => {
-    const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
     const { tm, dev } = await rig({ speedLimit: 6 });
     dev.speed(5);
     tm.setSpeed(5);

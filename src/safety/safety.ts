@@ -2,6 +2,7 @@
 // Pure logic without DOM/BLE, fully tested (safety.test.ts). Do not weaken.
 
 import { decodeSetSpeed, OP } from '../protocol/ftms.ts';
+import { OP_SET_TARGET_HEART_RATE } from '../protocol/codes.ts';
 import type { ConsoleBlock, Notice } from '../protocol/notice.ts';
 import { MOVING_KMH, STANDING_KMH } from './belt-phase.ts';
 
@@ -704,8 +705,6 @@ export type ConsoleCheck =
   | { action: 'send'; setSpeed?: number }
   | { action: 'block'; reason: ConsoleBlock }
   | { action: 'confirm-start' };
-
-const OP_SET_TARGET_HEART_RATE = 0x06;
 
 /** A byte as it is sent: an integer 0-255. Anything else would change on its way into a Uint8Array, after the check. */
 const isByte = (b: number) => Number.isInteger(b) && b >= 0 && b <= 0xff;

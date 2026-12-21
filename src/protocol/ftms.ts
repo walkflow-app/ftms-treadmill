@@ -1,6 +1,8 @@
 // FTMS protocol (Fitness Machine Service, 0x1826) as pure functions.
 // No DOM and no BLE dependency, so everything can be tested without hardware.
 
+import { le16 } from './codes.ts';
+
 export const FTMS_SERVICE = 0x1826;
 export const HR_SERVICE = 0x180d;
 export const DEVINFO_SERVICE = 0x180a;
@@ -273,7 +275,7 @@ export function parseTrainingStatus(dv: DataView): { status: number; text: strin
 
 export function buildTreadmillData(d: TreadmillData): Uint8Array {
   const out: number[] = [];
-  const u16 = (v: number) => { const x = Math.round(v) & 0xffff; out.push(x & 0xff, x >> 8); };
+  const u16 = (v: number) => { out.push(...le16(v)); };
   let flags = 0;
   if (d.speed === undefined) flags |= 0x0001; else u16(d.speed * 100);
   if (d.avgSpeed !== undefined) { flags |= 0x0002; u16(d.avgSpeed * 100); }

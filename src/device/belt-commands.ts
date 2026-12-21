@@ -4,6 +4,7 @@
 // they end a start that is still being sent, and they are sent again if the treadmill did not take them.
 
 import { cmdPause, cmdRequestControl, cmdStart, cmdStop } from '../protocol/ftms.ts';
+import { RESULT } from '../protocol/codes.ts';
 import type { Notice } from '../protocol/notice.ts';
 import type { BeltPhaseTracker } from '../safety/belt-phase.ts';
 import { beltMeasuredMoving, type SpeedGovernor, type StandstillDetector } from '../safety/safety.ts';
@@ -13,8 +14,6 @@ import type { BeltState } from './belt-state.ts';
 export const STOP_ATTEMPTS = 3;
 /** The wait before it is sent again */
 export const STOP_RETRY_MS = 300;
-/** Control Point result code "Success" */
-const RESULT_OK = 1;
 
 export interface BeltHost {
   session: BeltState;
@@ -163,7 +162,7 @@ export function setupBelt(host: BeltHost) {
     // A write that went through is not yet a speed the treadmill took; one that gives no answer in time is let through
     const result = await answer.wait();
     if (epoch !== mine) return false;
-    if (result !== null && result !== RESULT_OK) {
+    if (result !== null && result !== RESULT.OK) {
       host.notice({ code: 'start-speed-failed' });
       return false;
     }
