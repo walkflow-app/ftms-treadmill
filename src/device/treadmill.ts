@@ -162,7 +162,7 @@ export interface Treadmill {
    */
   setIncline(pct: number): Promise<boolean>;
   /**
-   * Changes the limit or the ramp step. Lowering takes effect at once. A limit above LIMIT_CONFIRM_ABOVE needs
+   * Changes the limit or the ramp step. Lowering takes effect at once, after a stop once the belt runs again. A limit above LIMIT_CONFIRM_ABOVE needs
    * limitConfirmed: true in the same call, otherwise LIMIT_CONFIRM_ABOVE is used and limit-unconfirmed is sent.
    */
   setLimits(limits: { speedLimit?: number; limitConfirmed?: boolean; maxStep?: number }): void;
@@ -173,7 +173,8 @@ export interface Treadmill {
   setProgramActive(active: boolean): void;
   /**
    * Sends Control Point bytes as they are (an experiment console), after checking them against the limit, the step and
-   * the interval. A raw Start needs confirmed: true.
+   * the interval. A raw Start needs confirmed: true. ok is false if the write failed or, for a waiting Set Speed, was withdrawn
+   * (a stop, a start, a limit lowered below it).
    */
   sendRaw(bytes: number[], options?: { confirmed?: boolean }): Promise<RawResult>;
   /** A fresh snapshot each time it is read: read it when you draw. */
@@ -455,28 +456,18 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
     const data = new Uint8Array(bytes);
     if (check.action === 'confirm-start') {
       if (!o.confirmed) return { action: 'needs-confirmation' };
-      // Like start(): the wait after a stop (the belt may still coast down) ends only once the Start went out (#25)
-      governor.reset(governor.afterStop);
       newRun();
-      const mine = belt.epoch();
-      // reset(true) raises this counter; it is read after the reset above, so only a stop during the write changes it
-      const stops = governor.stops;
-      const ok = await c.send(data);
-      // A stop or pause that came in while the Start was on its way (sent, or reported by the treadmill: stopped, paused,
-      // safety key) keeps the wait, and the belt is not counted as started: it coasts down (#25)
-      if (ok && belt.epoch() === mine && governor.stops === stops) {
-        session.beltStarted = true;
-        governor.newRun();
-      }
-      return { action: 'sent', ok };
+      return { action: 'sent', ok: await belt.rawStart(data) };
     }
     if (bytes[0] === OP.STOP_PAUSE && (bytes[1] === 0x01 || bytes[1] === 0x02)) {
       // The same path as stop() and pause(): ends a Start on its way, asks for control, is sent again, warns if it fails
       const ok = await (bytes[1] === 0x01 ? belt.stop('console') : belt.pause('console'));
       return { action: 'sent', ok };
     }
-    if (check.setSpeed !== undefined) governor.noteExternalCommand(check.setSpeed);
-    if (bytes[0] === OP.SET_SPEED) notePendingSpeedWrite(null);
+    if (check.setSpeed !== undefined) {
+      notePendingSpeedWrite(null);
+      return { action: 'sent', ok: await governor.external(check.setSpeed, current => c.send(data, { stale: () => !current() })) };
+    }
     return { action: 'sent', ok: await c.send(data) };
   }
 

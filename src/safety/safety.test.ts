@@ -631,6 +631,78 @@ describe('SpeedGovernor', () => {
     expect(sent.map(s => s[1])).toEqual([4.1]);
   });
 
+  it('a console speed that was not written does not take a pending lowered limit away', async () => {
+    const { gov, sent } = make();
+    gov.setRange({ min: 1, max: 10 });
+    gov.noteMeasured(4);
+    gov.request(4);
+    await vi.advanceTimersByTimeAsync(10_000);
+    gov.noteMeasured(8);
+    gov.setRange({ min: 1, max: 5 }); // pending: 4 is more than maxStep below 5
+    expect(await gov.external(4.5, async () => false)).toBe(false);
+    expect(gov.lastCommand?.kmh).toBe(4);
+    await vi.advanceTimersByTimeAsync(1100);
+    gov.noteMeasured(8);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.map(s => s[1])).toEqual([4, 5]);
+  });
+
+  it.each(['newRun', 'reset'] as const)('a limit lowered in the wait after a stop is done with after %s, also when the range is set again', async how => {
+    const { gov, sent } = make();
+    gov.setRange({ min: 1, max: 6 });
+    gov.reset(true);
+    gov.setRange({ min: 1, max: 4 });
+    gov[how]();
+    gov.setRange({ min: 1, max: 4 }); // connect() does, and any other setting
+    gov.noteMeasured(5);
+    await vi.advanceTimersByTimeAsync(1100);
+    gov.noteMeasured(5);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent).toEqual([]);
+  });
+
+  describe('a limit lowered in the wait after a stop, on a belt that runs again below it', () => {
+    const read = async (gov: { noteMeasured(k: number): void }, speeds: number[]) => {
+      for (const kmh of speeds) { gov.noteMeasured(kmh); await vi.advanceTimersByTimeAsync(1000); }
+    };
+    /** Limit 3, belt at 2.5, last command unknown: the limit is still to be sent once the belt is above it */
+    async function runsAgain() {
+      const r = make();
+      r.gov.setRange({ min: 1, max: 6 });
+      r.gov.reset(true);
+      r.gov.setRange({ min: 1, max: 3 });
+      await read(r.gov, [1, 1.5, 2, 2.5]);
+      expect(r.gov.afterStop).toBe(false);
+      return r;
+    }
+
+    it('is still sent after a console speed that was not written', async () => {
+      const { gov, sent } = await runsAgain();
+      expect(await gov.external(2.8, async () => false)).toBe(false);
+      await read(gov, [2.5, 2.5, 5, 5]);
+      expect(sent.map(s => s[1])).toEqual([3]);
+    });
+
+    it('is done with after a console speed below it that was written, also when the range is set again', async () => {
+      const { gov, sent } = await runsAgain();
+      expect(await gov.external(2, async () => true)).toBe(true);
+      await read(gov, [2, 2]);
+      gov.setRange({ min: 1, max: 3 });
+      await read(gov, [5, 5, 5]);
+      expect(sent).toEqual([]);
+    });
+
+    it('is done with once a further lowered limit was sent, also when the range is set again', async () => {
+      const { gov, sent } = await runsAgain();
+      gov.setRange({ min: 1, max: 2 });
+      await read(gov, [2, 2, 2, 2, 2, 2]); // past settleMs, in which the last command is the base
+      expect(sent.map(s => s[1])).toEqual([2]);
+      gov.setRange({ min: 1, max: 2 });
+      await read(gov, [5, 5, 5]);
+      expect(sent.map(s => s[1])).toEqual([2]);
+    });
+  });
+
   it('a stale confirmation is not the base: the belt was raised and lowered again on the console', async () => {
     const { gov, sent } = make();
     gov.setRange({ min: 1, max: 10 });
