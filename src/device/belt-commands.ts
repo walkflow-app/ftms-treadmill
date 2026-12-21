@@ -101,6 +101,28 @@ export function setupBelt(host: BeltHost) {
     return sendStop(cmdPause());
   }
 
+  /** A Start was written and no stop came in meanwhile: the belt counts down, and a new run begins */
+  function startWentOut() {
+    session.beltStarted = true;
+    session.stopSentWhileRunning = false;
+    phase.startRequested(host.now());
+    governor.newRun();
+  }
+
+  /** A Start from the console, confirmed by the person: sent as it is, without a start speed. False if the write failed. */
+  async function rawStart(bytes: Uint8Array): Promise<boolean> {
+    // Like start(): the wait after a stop (the belt may still coast down) ends only once the Start went out (#25)
+    governor.reset(governor.afterStop);
+    const mine = epoch;
+    // reset(true) raises this counter; it is read after the reset above, so only a stop during the write changes it
+    const stops = governor.stops;
+    const ok = await session.send(bytes);
+    // A stop or pause that came in while the Start was on its way (sent, or reported by the treadmill: stopped, paused,
+    // safety key) keeps the wait, and the belt is not counted as started: it coasts down (#25)
+    if (ok && epoch === mine && governor.stops === stops) startWentOut();
+    return ok;
+  }
+
   /**
    * False if it failed, or if a stop or pause came in while it was being sent: then nothing more of it goes out. Start is only
    * sent once the start speed is set and not refused (a treadmill would run up to its last speed, past the ramp), and never on a
@@ -153,14 +175,11 @@ export function setupBelt(host: BeltHost) {
     // after a stop is kept, so the readings of the decelerating belt do not count as moving (#25)
     if (epoch !== mine || governor.stops !== stops) return false;
     if (b) {
-      session.beltStarted = true;
-      session.stopSentWhileRunning = false;
-      phase.startRequested(host.now());
-      governor.newRun();
+      startWentOut();
       if (chosen !== null) governor.request(chosen);
     }
     return a && b;
   }
 
-  return { start, stop, pause, epoch: () => epoch };
+  return { start, rawStart, stop, pause };
 }
