@@ -536,6 +536,8 @@ describe('agent pipeline: dependency updates of Dependabot', () => {
     expect(bad({ dev: undefined, optional: true })).toMatch(/runtime/);
     expect(bad({ resolved: `${NPM}vite/-/../../evil/-/evil-1.0.0.tgz` })).toMatch(/vite/);
     expect(bad({ resolved: `${NPM}vite/-/vite-8.4.9.tgz` })).toMatch(/vite/);
+    const crafted = '8.5.0.tgz/../../../evil/-/evil-1.0.0';
+    expect(bad({ version: crafted, resolved: `${NPM}vite/-/vite-${crafted}.tgz` })).toMatch(/vite/);
     // package.json says one version, the lock file another
     expect(to({ vite: '8.5.0' }, { '': { name: 'x', version: '1.0.0', devDependencies: { vite: '8.4.1' } } })).toMatch(/lock file/);
   });

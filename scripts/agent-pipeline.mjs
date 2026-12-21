@@ -79,6 +79,8 @@ export function sessionMerge(files, labels) {
 }
 
 const NPM = 'https://registry.npmjs.org/';
+/** A version in the lock file, prereleases included: nothing that could lead the address below elsewhere */
+const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const RELEASE = /^(\d+)\.(\d+)\.\d+$/;
 /** Minor or patch: the same major version, and below 1.0 the same minor one (there a minor version may break) */
 const compatible = (a, b) => {
@@ -116,7 +118,7 @@ export function bumpProblem(files, before, after) {
     if (path === '' || isDeepStrictEqual(old, e)) continue;
     const name = nameOf(path);
     const real = e.name ?? name;
-    if (name === LIBRARY || e.name !== old?.name || e.resolved !== `${NPM}${real}/-/${real.split('/').pop()}-${e.version}.tgz` || !e.integrity?.startsWith('sha512-'))
+    if (name === LIBRARY || e.name !== old?.name || !VERSION.test(e.version ?? '') || e.resolved !== `${NPM}${real}/-/${real.split('/').pop()}-${e.version}.tgz` || !e.integrity?.startsWith('sha512-'))
       return `the lock file takes ${name} from somewhere else than its npm package`;
     // Dev packages too: the app bundles some of them, so a new one can be code that ships
     if (!known.has(name)) return `${name} is a new package`;
