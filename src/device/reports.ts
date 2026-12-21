@@ -3,6 +3,7 @@
 // answers to commands (a refused Stop, a refused speed). Everything is handed on to the app as well; this sends nothing.
 
 import { hex, OP, parseMachineStatus, parseTrainingStatus, type ControlPointResponse, type MachineEvent, type TreadmillData } from '../protocol/ftms.ts';
+import { RESULT, TRAINING } from '../protocol/codes.ts';
 import type { Notice } from '../protocol/notice.ts';
 import type { BeltPhaseTracker } from '../safety/belt-phase.ts';
 import type { SpeedGovernor, StandstillDetector } from '../safety/safety.ts';
@@ -29,15 +30,6 @@ export interface ReportsHost {
   machineStatus(s: { event: MachineEvent | null; hex: string }): void;
   controlResponse(r: ControlPointResponse): void;
 }
-
-/** Control Point result code "Success" */
-const RESULT_OK = 1;
-/** Control Point result code "Control Not Permitted" */
-const RESULT_CONTROL_NOT_PERMITTED = 5;
-/** Training Status "Post-Workout" */
-const TRAINING_POST_WORKOUT = 0x0f;
-/** Training Status "Pre-Workout": the treadmill's start countdown */
-const TRAINING_PRE_WORKOUT = 0x0e;
 
 const MACHINE_ENDS: Partial<Record<MachineEvent['kind'], ReportedEnd>> = {
   stopped: 'machine-stopped',
@@ -94,8 +86,8 @@ export function setupReports(host: ReportsHost) {
    */
   function trainingStatus(dv: DataView) {
     const status = parseTrainingStatus(dv)?.status;
-    if (status === TRAINING_POST_WORKOUT) governor.hintStop();
-    else if (status === TRAINING_PRE_WORKOUT) governor.noteCountdown();
+    if (status === TRAINING.POST_WORKOUT) governor.hintStop();
+    else if (status === TRAINING.PRE_WORKOUT) governor.noteCountdown();
     else if (status !== undefined) governor.noteCountdownOver();
   }
 
@@ -105,11 +97,11 @@ export function setupReports(host: ReportsHost) {
    */
   function controlResponse(r: ControlPointResponse) {
     host.controlResponse(r);
-    if (r.result === RESULT_OK) return;
+    if (r.result === RESULT.OK) return;
     switch (r.requestOp) {
       case OP.STOP_PAUSE:
         // Without control a Stop is refused: the next attempt asks for control first
-        if (r.result === RESULT_CONTROL_NOT_PERMITTED) session.controlLost = true;
+        if (r.result === RESULT.CONTROL_NOT_PERMITTED) session.controlLost = true;
         // A belt that stands has nothing to stop: some treadmills answer "failed" then. With no reading yet, a belt that was
         // started (or was when the Stop was sent: the answer comes after the write) counts as running: when in doubt it is
         if (session.lastMeasured === undefined ? session.beltStarted || session.stopSentWhileRunning : session.lastMeasured > 0) host.stopFailed(true);

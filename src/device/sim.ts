@@ -4,7 +4,8 @@
 // simulated belt keeps running when the connection drops (the dangerous assumption from the project brief, not measured).
 
 import type { BleAdapter, BleAvailability, BleDevice, Uuid } from './ble.ts';
-import { buildTreadmillData, CH, DEVINFO_CH, DEVINFO_SERVICE, FTMS_SERVICE, HR_SERVICE, OP } from '../protocol/ftms.ts';
+import { le16, RESULT, TRAINING } from '../protocol/codes.ts';
+import { buildTreadmillData, CH, dataView, decodeSetSpeed, DEVINFO_CH, DEVINFO_SERVICE, FTMS_SERVICE, HR_SERVICE, OP } from '../protocol/ftms.ts';
 
 export interface SimOptions {
   name: string;
@@ -85,9 +86,6 @@ export const SPAD500: Readonly<Partial<SimOptions>> = Object.freeze({
 
 type BeltState = 'stopped' | 'countdown' | 'running' | 'paused';
 
-const le16 = (v: number) => { const x = Math.round(v) & 0xffff; return [x & 0xff, x >> 8]; };
-const dv = (bytes: number[]) => new DataView(new Uint8Array(bytes).buffer);
-
 /** The "physical" belt. Lives on across connections. */
 export class SimulatedBelt {
   state: BeltState = 'stopped';
@@ -127,7 +125,7 @@ export class SimulatedBelt {
       this.speed = this.opts.speedRange[0];
       this.onTreadmillData?.();
     }
-    this.onTrainingStatus?.([0x00, 0x0e]);
+    this.onTrainingStatus?.([0x00, TRAINING.PRE_WORKOUT]);
     this.ensureTimer();
   }
 
@@ -136,14 +134,14 @@ export class SimulatedBelt {
     this.state = kind === 'pause' ? 'paused' : 'stopped';
     const hint = this.opts.postWorkoutOnStop && kind !== 'safety-key';
     // Post-Workout comes before the stop report, Idle after it
-    if (hint) this.onTrainingStatus?.([0x00, 0x0f]);
+    if (hint) this.onTrainingStatus?.([0x00, TRAINING.POST_WORKOUT]);
     if (kind === 'safety-key') { this.speed = 0; this.unreportedStop = null; this.onMachineStatus?.([0x03]); }
     else {
       const status = [0x02, kind === 'pause' ? 0x02 : 0x01];
       if (this.opts.reportsStopWhenStanding) this.unreportedStop = status;
       else this.onMachineStatus?.(status);
     }
-    if (!hint) this.onTrainingStatus?.([0x00, 0x01]);
+    if (!hint) this.onTrainingStatus?.([0x00, TRAINING.IDLE]);
     this.ensureTimer();
   }
 
@@ -174,7 +172,7 @@ export class SimulatedBelt {
       this.countdownLeft -= dt * 1000;
       if (this.countdownLeft <= 0) {
         this.state = 'running';
-        this.onTrainingStatus?.([0x00, 0x0d]);
+        this.onTrainingStatus?.([0x00, TRAINING.MANUAL_MODE]);
       }
     }
     const held = this.opts.reportsSpeedInCountdown ? this.opts.speedRange[0] : 0;
@@ -258,9 +256,9 @@ class SimDevice implements BleDevice {
       // Machine: Total Distance, Inclination, Expended Energy, Elapsed Time (+ Heart Rate)
       // Target: Speed, Inclination
       const machine = 0x0004 | (this.opts.incline ? 0x0008 : 0) | 0x0200 | 0x1000 | (this.opts.heartRate ? 0x0400 : 0);
-      if (characteristic === CH.feature) return dv([machine & 0xff, machine >> 8, 0, 0, this.opts.incline ? 0x03 : 0x01, 0, 0, 0]);
-      if (characteristic === CH.speedRange) return dv([...le16(smin * 100), ...le16(smax * 100), ...le16(sstep * 100)]);
-      if (characteristic === CH.inclRange && this.opts.incline) return dv([...le16(imin * 10), ...le16(imax * 10), ...le16(istep * 10)]);
+      if (characteristic === CH.feature) return dataView([machine & 0xff, machine >> 8, 0, 0, this.opts.incline ? 0x03 : 0x01, 0, 0, 0]);
+      if (characteristic === CH.speedRange) return dataView([...le16(smin * 100), ...le16(smax * 100), ...le16(sstep * 100)]);
+      if (characteristic === CH.inclRange && this.opts.incline) return dataView([...le16(imin * 10), ...le16(imax * 10), ...le16(istep * 10)]);
     }
     throw new Error('Characteristic not found');
   }
@@ -286,31 +284,31 @@ class SimDevice implements BleDevice {
 
   private handleControl(b: number[]): number {
     const op = b[0];
-    if (op === OP.REQUEST_CONTROL) { this.control = true; return 1; }
-    if (!this.control) return 5;
+    if (op === OP.REQUEST_CONTROL) { this.control = true; return RESULT.OK; }
+    if (!this.control) return RESULT.CONTROL_NOT_PERMITTED;
     const { speedRange: [smin, smax], inclRange: [imin, imax] } = this.opts;
     switch (op) {
-      case OP.START: this.belt.start(); return 1;
+      case OP.START: this.belt.start(); return RESULT.OK;
       case OP.STOP_PAUSE:
-        if (b[1] === 0x01) { this.belt.stop('stop'); return 1; }
-        if (b[1] === 0x02) { this.belt.stop('pause'); return 1; }
-        return 3;
+        if (b[1] === 0x01) { this.belt.stop('stop'); return RESULT.OK; }
+        if (b[1] === 0x02) { this.belt.stop('pause'); return RESULT.OK; }
+        return RESULT.INVALID_PARAMETER;
       case OP.SET_SPEED: {
-        if (b.length !== 3) return 3;
-        const kmh = ((b[1] ?? 0) | ((b[2] ?? 0) << 8)) / 100;
-        if (kmh < smin || kmh > smax) return 3;
+        const kmh = decodeSetSpeed(b);
+        if (b.length !== 3 || kmh === null) return RESULT.INVALID_PARAMETER;
+        if (kmh < smin || kmh > smax) return RESULT.INVALID_PARAMETER;
         this.belt.setTarget(kmh);
-        return 1;
+        return RESULT.OK;
       }
       case OP.SET_INCL: {
-        if (!this.opts.incline) return 2;
-        if (b.length !== 3) return 3;
-        const pct = new DataView(new Uint8Array(b).buffer).getInt16(1, true) / 10;
-        if (pct < imin || pct > imax) return 3;
+        if (!this.opts.incline) return RESULT.NOT_SUPPORTED;
+        if (b.length !== 3) return RESULT.INVALID_PARAMETER;
+        const pct = dataView(b).getInt16(1, true) / 10;
+        if (pct < imin || pct > imax) return RESULT.INVALID_PARAMETER;
         this.belt.setIncline(pct);
-        return 1;
+        return RESULT.OK;
       }
-      default: return 2;
+      default: return RESULT.NOT_SUPPORTED;
     }
   }
 
@@ -329,7 +327,7 @@ class SimDevice implements BleDevice {
 
   private notify(service: Uuid, characteristic: Uuid, bytes: number[]) {
     if (!this.connected) return;
-    this.subs.get(`${service}/${characteristic}`)?.(dv(bytes));
+    this.subs.get(`${service}/${characteristic}`)?.(dataView(bytes));
   }
 
   private assertConnected() {

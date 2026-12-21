@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { dataView } from '../protocol/ftms.ts';
 import type { SpeedGovernor, StandstillDetector } from '../safety/safety.ts';
 import { BeltState } from './belt-state.ts';
 import { setupReports, type ReportsHost } from './reports.ts';
 
-const dv = (...bytes: number[]) => new DataView(new Uint8Array(bytes).buffer);
+const dv = (...bytes: number[]) => dataView(bytes);
 
 function rig(opts: { program?: boolean; standstillFires?: boolean } = {}) {
   const calls: string[] = [];
