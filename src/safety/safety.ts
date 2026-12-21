@@ -155,6 +155,10 @@ export class SpeedGovernor {
   private lowering: number | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private sending = false;
+  /** A console Set Speed is being written (external): no step of the ramp goes out beside it */
+  private externalSending = false;
+  /** The range was set during that write: what it means for the belt is known only once the write went out or failed */
+  private rangeSetMeanwhile = false;
   private gen = 0;
   /** null: not known yet (nothing measured, no reset), which holds nothing */
   private moving: boolean | null = null;
@@ -167,6 +171,13 @@ export class SpeedGovernor {
    * one before): its first and latest reading and how many it has; null: none
    */
   private run: { first: { kmh: number; at: number }; last: { kmh: number; at: number }; count: number } | null = null;
+  /**
+   * The limit was lowered while the belt coasts down after a stop. Nothing is asked for then: only a belt that runs again and is
+   * above the limit gets it, at once (applyLimitAfterWait) or as soon as two readings show it above (limitPending, which a
+   * reading below the limit does not end then: the belt may still run up). Over when it was sent, the belt stood, a new run
+   * began or the connection ended
+   */
+  private limitAfterWait = false;
   private stopCount = 0;
   /** The end of a wait that only a hint of a stop started (hintStop), until HINT_WINDOW_MS has passed */
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -200,7 +211,9 @@ export class SpeedGovernor {
   get stops() { return this.stopCount; }
   get currentRange(): SpeedRange { return { ...this.range }; }
 
+  /** 0 while a speed is still being written: the interval counts from when it was */
   msSinceLastCommand(): number {
+    if (this.sending || this.externalSending) return 0;
     return this.last ? this.deps.now() - this.last.at : Number.POSITIVE_INFINITY;
   }
 
@@ -258,10 +271,11 @@ export class SpeedGovernor {
     // least RUNNING_RISE_KMH above the first. Equal readings alone are not enough: a stopping belt can repeat its old speed (reporting lag) or hold a value
     // while it decelerates (a plateau), but it does not rise. A belt restarted on the console runs up from standing, so it
     // rises, even if no reading below STANDING_KMH and no "started" came.
+    let runsAgain = false;
     if (this.coasting) {
       if (kmh >= STANDING_KMH) this.standingSince = null;
       else if (this.standingSince === null) this.standingSince = at;
-      else if (at - this.standingSince >= CONFIRM_MS) { this.coasting = false; this.standingSince = null; }
+      else if (at - this.standingSince >= CONFIRM_MS) { this.coasting = false; this.standingSince = null; this.limitAfterWait = false; }
       if (this.coasting) {
         const r = this.run;
         if (kmh < MOVING_KMH) this.run = null;
@@ -273,6 +287,7 @@ export class SpeedGovernor {
           if (r.count >= RUNNING_CONFIRM_READINGS && at - r.first.at >= RUNNING_CONFIRM_MS && kmh >= r.first.kmh + RUNNING_RISE_KMH - EPS) {
             this.coasting = false;
             this.standingSince = null;
+            runsAgain = true;
           }
         }
       }
@@ -280,18 +295,48 @@ export class SpeedGovernor {
     }
     const was = this.moving;
     this.moving = !this.coasting && !this.countdown && kmh >= MOVING_KMH;
+    if (runsAgain) this.applyLimitAfterWait();
     if (this.moving && was === false) { this.pump(); this.deps.onChange?.(); }
     // A limit was lowered while a reading above it was not yet confirmed: apply it as soon as the belt is shown to run above it
     if ((confirmedNow || overConfirmed) && this.limitPending) {
-      if (!this.aboveLimit(kmh)) this.limitPending = false;
-      else if (overConfirmed || this.heldBase() > this.range.max + EPS) {
-        this.limitPending = false;
+      if (!this.aboveLimit(kmh)) {
+        if (!this.limitAfterWait || kmh < STANDING_KMH) this.limitPending = this.limitAfterWait = false;
+      } else if (overConfirmed || this.heldBase() > this.range.max + EPS) {
+        this.limitPending = this.limitAfterWait = false;
         this.lowering = clampSpeed(this.range.max, this.range);
         // This command can be more than maxStep above the last command, but it is a command down for a belt confirmed above
         // the limit, so it falls under the exception of promise 2
         this.request(this.range.max);
       }
     }
+  }
+
+  /**
+   * Writes a speed command from outside (console) under the rules of a ramp step: no step goes out beside it, the interval
+   * counts from when it was written, one that failed is forgotten (the next step starts from the speed the belt got before),
+   * and `current` tells that it is not to be written any more (a stop, or a limit lowered below it while it waited).
+   */
+  async external(kmh: number, write: (current: () => boolean) => Promise<boolean>): Promise<boolean> {
+    const before = this.last;
+    const { limitPending, limitAfterWait, over } = this;
+    this.noteExternalCommand(kmh);
+    const mine = this.last;
+    const gen = this.gen;
+    this.externalSending = true;
+    const ok = await write(() => gen === this.gen && kmh <= this.range.max + EPS).catch(() => false);
+    this.externalSending = false;
+    if (mine && this.last === mine) {
+      if (ok) mine.at = this.deps.now();
+      else {
+        this.last = before;
+        // The belt was not brought below the lowered limit after all
+        if (limitPending && !this.limitPending) { this.limitPending = true; this.limitAfterWait = limitAfterWait; this.over = over; }
+      }
+    }
+    if (this.rangeSetMeanwhile) this.setRange(this.range);
+    this.pump();
+    this.deps.onChange?.();
+    return ok;
   }
 
   /** Speed command sent from outside (console): ends the ramp and counts for the minimum interval. */
@@ -301,7 +346,7 @@ export class SpeedGovernor {
     // lowered limit must not override it later with a step up. A command that repeats the last speed (or is not below the
     // limit) changes nothing about the belt, so the pending limit stays.
     if (this.limitPending && kmh < this.range.max - EPS && (!this.last || Math.abs(kmh - this.last.kmh) > EPS)) {
-      this.limitPending = false;
+      this.limitPending = this.limitAfterWait = false;
       this.over = null;
     }
     this.last = { kmh, at: this.deps.now() };
@@ -353,7 +398,24 @@ export class SpeedGovernor {
     return this._target !== null ? Math.min(this._target, this.range.max) : this.range.max;
   }
 
+  /** The belt is known to be above the limit: the speed it runs from, or a fresh reading */
+  private aboveLimitNow(): boolean {
+    const m = this.measured;
+    return (this.last !== null || m !== null) && this.heldBase() > this.range.max + EPS
+      || m !== null && this.deps.now() - m.at < this.opts.freshMs && this.aboveLimit(m.kmh);
+  }
+
+  /** The wait after a stop ended on a belt that runs: a limit lowered meanwhile is sent if the belt is above it, or once it is */
+  private applyLimitAfterWait() {
+    if (!this.limitAfterWait) return;
+    if (this.aboveLimitNow()) {
+      this.limitAfterWait = false;
+      this.request(this.limitGoal());
+    } else this.limitPending = true;
+  }
+
   setRange(range: SpeedRange) {
+    const lowered = range.max < this.range.max - EPS;
     this.range = { ...range };
     if (this._target !== null) {
       this._target = clampSpeed(this._target, range);
@@ -363,18 +425,30 @@ export class SpeedGovernor {
     this.limitPending = false;
     this.over = null;
     this.lowering = null;
+    // The belt coasts down: the limit is no speed anyone asked for, and as a target it would ramp up a belt that is started on
+    // the treadmill later. A target the person chose is clamped above
+    if (this.coasting) {
+      if (lowered || this.aboveLimitNow()) this.limitAfterWait = true;
+      return;
+    }
+    // The last command may never get to the belt: planned from it, the limit could be a step up nobody asked for
+    this.rangeSetMeanwhile = this.externalSending;
+    if (this.externalSending) return;
     const m = this.measured;
     const above = m !== null && this.deps.now() - m.at < this.opts.freshMs && this.aboveLimit(m.kmh);
     // The base is above the limit (confirmed, or the last command): planRamp clamps its first step to range.max, so the limit
-    // goes out in one command
-    if ((this.last || this.measured) && this.heldBase() > range.max + EPS) this.request(range.max);
+    // goes out in one command. If it is the last command that is above, a slower target the person asked for stays the target
+    if ((this.last || this.measured) && this.heldBase() > range.max + EPS) {
+      this.limitAfterWait = false;
+      this.request(this.last && this.last.kmh > range.max + EPS ? this.limitGoal() : range.max);
+    }
     // The belt may run above the new limit, not confirmed yet: the limit is sent at once if that is no step up of more than
     // maxStep from the last command (it can only slow the belt down); a bigger step up waits for two readings (limitPending).
     // So this branch may act on one reading: the command is within maxStep of the last command and below the belt.
     // One reading may be wrong: it must not make the belt faster than the user's target (limitGoal), only slower or equal.
     else if (above && this.last && this.last.kmh + this.maxStep + EPS >= range.max) this.request(this.limitGoal());
     else {
-      this.limitPending = above;
+      this.limitPending = above || this.limitAfterWait;
       if (above) this.over = { first: m.at, last: m.at, kmh: m.kmh };
       this.pump();
     }
@@ -446,6 +520,11 @@ export class SpeedGovernor {
    * alone (#25).
    */
   newRun() {
+    this.endWait();
+    this.limitAfterWait = false;
+  }
+
+  private endWait() {
     this.coasting = false;
     this.standingSince = null;
     this.run = null;
@@ -464,12 +543,13 @@ export class SpeedGovernor {
     this.hintTimer = setTimeout(() => {
       this.hintTimer = null;
       if (this.stopCount !== stops || !this.coasting) return;
-      this.newRun();
+      this.endWait();
       const m = this.measured;
       if (m && this.deps.now() - m.at < this.opts.freshMs && Number.isFinite(m.kmh) && m.kmh >= MOVING_KMH && !this.countdown) {
         this.moving = true;
         this.pump();
       }
+      this.applyLimitAfterWait();
       this.deps.onChange?.();
     }, HINT_WINDOW_MS);
   }
@@ -536,6 +616,7 @@ export class SpeedGovernor {
     this.starting = null;
     if (afterStop) this.stopCount++;
     this.coasting = afterStop;
+    if (!afterStop) this.limitAfterWait = false; // kept by the report that follows a stop
     this.standingSince = null;
     this.run = null;
     this.cancel();
@@ -549,7 +630,7 @@ export class SpeedGovernor {
   }
 
   private pump() {
-    if (this.sending || this.timer !== null || this._target === null || this.moving === false) return;
+    if (this.sending || this.externalSending || this.timer !== null || this._target === null || this.moving === false) return;
     const now = this.deps.now();
     const wait = this.last ? this.last.at + this.opts.intervalMs - now : 0;
     if (wait > 0) {
