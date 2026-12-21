@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain script without types, also run by node in CI
-import { checkFix, classify, decide, failedFixRuns, headAge, holdLabel, LIMITS, marker, parseVerdict, quiet, resolveMember, reviewEvent, reviewedLocally, sessionMerge, REVIEWER, WRITER } from '../scripts/agent-pipeline.mjs';
+import { bumpProblem, checkFix, classify, decide, failedFixRuns, headAge, holdLabel, LIMITS, marker, parseVerdict, quiet, resolveMember, reviewEvent, reviewedLocally, REQUIRED_CHECKS, sessionMerge, REVIEWER, WRITER } from '../scripts/agent-pipeline.mjs';
 // @ts-expect-error plain script without types, also run by node in CI
 import { confirms, owners, releaseGate } from '../scripts/release-gate.mjs';
 
@@ -40,6 +40,7 @@ interface State {
   headKicked: boolean;
   reviewFailed: boolean;
   localReview: boolean;
+  bumpProblem?: string | null;
 }
 
 /** A pull request that is reviewed OK, green and mergeable; each test changes one thing */
@@ -452,6 +453,14 @@ describe('reviewed locally: no review on GitHub', () => {
     expect(reviewedLocally(person, merge({ committer: { login: 'someone' } }), reviewed)).toBe(false);
   });
 
+  it('keeps it over several merges of main in a row, and stops at the first commit that is not one', () => {
+    expect(reviewedLocally(person, merge(), merge(), reviewed)).toBe(true);
+    expect(reviewedLocally(person, merge(), merge(), commit('fix: x'))).toBe(false);
+    expect(reviewedLocally(person, merge(), commit('fix: x'), reviewed)).toBe(false);
+    expect(reviewedLocally(person, merge(), merge({ committer: { login: 'someone' } }), reviewed)).toBe(false);
+    expect(reviewedLocally(person, merge(), merge())).toBe(false);
+  });
+
   it('counts as OK; a review of the commit on GitHub counts before it', () => {
     expect(state(s => { s.reviews = []; }).action).toBe('wait');
     expect(state(s => { s.reviews = []; s.localReview = true; }).action).toBe('merge');
@@ -474,5 +483,100 @@ describe('a session before it merges: what waits for the maintainer', () => {
     expect(sessionMerge([{ filename: '.github/workflows/ci.yml' }], []).waits).toEqual(['.github/workflows/ci.yml']);
     expect(sessionMerge([{ filename: 'tests/x.test.ts', status: 'removed' }], []).waits).toEqual(['removed test tests/x.test.ts']);
     expect(sessionMerge([file], ['hold', 'needs-hardware', 'needs-maintainer']).waits).toEqual(['label hold', 'label needs-maintainer']);
+  });
+});
+
+describe('agent pipeline: dependency updates of Dependabot', () => {
+  const NPM = 'https://registry.npmjs.org/';
+  const entry = (name: string, version: string, more = {}) => ({ version, resolved: `${NPM}${name}/-/${name.split('/').pop()}-${version}.tgz`, integrity: 'sha512-x', dev: true, ...more });
+  interface Deps { devDependencies: Record<string, string>; scripts?: Record<string, string>; version?: string }
+  const side = (dev: Record<string, string>, extra: Record<string, unknown> = {}, pkg: Partial<Deps> = {}) => ({
+    pkg: { name: 'x', version: '1.0.0', devDependencies: dev, ...pkg },
+    lock: { lockfileVersion: 3, packages: { '': { name: 'x', version: '1.0.0', devDependencies: dev },
+      ...Object.fromEntries(Object.entries(dev).map(([n, v]) => [`node_modules/${n}`, entry(n, v)])), ...extra } },
+  });
+  const both = [{ filename: 'package.json', status: 'modified' }, { filename: 'package-lock.json', status: 'modified' }];
+  const lockOnly = [both[1]];
+  const from = side({ vite: '8.4.1', knip: '6.1.0', esbuild: '0.28.2', 'ftms-treadmill': '0.5.0' });
+  const to = (change: Record<string, string>, extra = {}, pkg = {}) => bumpProblem(both, from, side({ ...from.pkg.devDependencies, ...change }, extra, pkg));
+
+  it('takes version lines only: minor and patch, with their packages from npm', () => {
+    expect(to({ vite: '8.5.0', knip: '6.1.1', esbuild: '0.28.3' })).toBeNull();
+    expect(to({ vite: '8.5.0' }, { 'node_modules/tiny': entry('tiny', '1.0.0') })).toBeNull();
+  });
+
+  it('leaves a major version, 0.x included, and a prerelease to the PM', () => {
+    expect(to({ vite: '9.0.0' })).toMatch(/vite/);
+    expect(to({ esbuild: '0.29.0' })).toMatch(/esbuild/);
+    expect(to({ vite: '8.5.0-beta.1' })).toMatch(/vite/);
+  });
+
+  it('leaves anything else in package.json to the PM: a new dependency, a script, another block', () => {
+    expect(to({ extra: '1.0.0' })).toMatch(/package\.json/);
+    expect(to({ vite: '8.5.0' }, {}, { scripts: { postinstall: 'x' } })).toMatch(/package\.json/);
+    expect(to({ vite: '8.5.0' }, {}, { version: '1.0.1' })).toMatch(/package\.json/);
+    const { 'ftms-treadmill': _gone, ...less } = from.pkg.devDependencies;
+    expect(bumpProblem(both, from, side({ ...less }))).toMatch(/package\.json/);
+  });
+
+  it('reads the lock file: another source, a new install script, a new runtime package', () => {
+    const bad = (more: object) => to({ vite: '8.5.0' }, { 'node_modules/vite': entry('vite', '8.5.0', more) });
+    expect(bad({ resolved: 'https://example.org/vite.tgz' })).toMatch(/vite/);
+    expect(bad({ resolved: `${NPM}other/-/other-8.5.0.tgz` })).toMatch(/vite/);
+    expect(bad({ integrity: undefined })).toMatch(/vite/);
+    expect(bad({ hasInstallScript: true })).toMatch(/install script/);
+    expect(bad({ dev: undefined })).toMatch(/runtime/);
+    expect(to({ vite: '8.5.0' }, { 'node_modules/tiny': entry('tiny', '1.0.0', { dev: undefined }) })).toMatch(/runtime/);
+    // package.json says one version, the lock file another
+    expect(to({ vite: '8.5.0' }, { '': { name: 'x', version: '1.0.0', devDependencies: { vite: '8.4.1' } } })).toMatch(/lock file/);
+  });
+
+  it('a lock file alone: minor and patch of packages that are there', () => {
+    const lock = (extra: object) => bumpProblem(lockOnly, side({ vite: '8.4.1' }, { 'node_modules/cross-spawn': entry('cross-spawn', '7.0.6') }), side({ vite: '8.4.1' }, { ...extra }));
+    expect(lock({ 'node_modules/cross-spawn': entry('cross-spawn', '7.1.2') })).toBeNull();
+    expect(lock({ 'node_modules/cross-spawn': entry('cross-spawn', '8.0.0') })).toMatch(/cross-spawn/);
+  });
+
+  it('leaves every other file to the PM', () => {
+    const after = side({ ...from.pkg.devDependencies, vite: '8.5.0' });
+    expect(bumpProblem([...both, { filename: 'src/x.ts', status: 'modified' }], from, after)).toMatch(/src\/x\.ts/);
+    expect(bumpProblem([{ filename: '.github/workflows/ci.yml', status: 'modified' }], from, after)).toMatch(/ci\.yml/);
+    expect(bumpProblem([], from, after)).toMatch(/no lock file/);
+  });
+
+  const TITLE_BUMP = 'build: Bump vite from 8.4.1 to 8.5.0';
+  const dependabot = (change: (s: State) => void = () => {}) => state(s => {
+    s.pr.headRef = 'dependabot/npm_and_yarn/vite-8.5.0'; s.pr.title = TITLE_BUMP;
+    s.pr.author = { login: 'dependabot[bot]', type: 'Bot' }; s.pr.authorAssociation = 'NONE';
+    s.files = both; s.reviews = []; s.bumpProblem = null; change(s);
+  });
+  const ok = review('OK', 'sonnet', HEAD, TITLE_BUMP);
+
+  it('starts the review with a commit of the app once the checks are green, then merges on OK', () => {
+    expect(dependabot().action).toBe('kick');
+    expect(dependabot(s => { s.headKicked = true; }).action).toBe('wait');
+    expect(dependabot(s => { s.headKicked = true; s.reviews = [ok]; }).action).toBe('merge');
+  });
+
+  it('waits for the checks before it spends a review, and after the commit again', () => {
+    expect(dependabot(s => { s.checks = {}; }).action).toBe('wait');
+    expect(dependabot(s => { s.headKicked = true; s.reviews = [ok]; s.checks = { [REQUIRED_CHECKS[0]]: 'pending' }; }).action).toBe('wait');
+  });
+
+  it('starts no fix: failing checks, remarks and a conflict go to the PM', () => {
+    expect(dependabot(s => { s.checks[REQUIRED_CHECKS[0]] = 'failure'; }).action).toBe('hold');
+    for (const v of ['OK with remarks', 'changes needed', 'blocking'] as const)
+      expect(dependabot(s => { s.headKicked = true; s.reviews = [review(v, 'sonnet', HEAD, TITLE_BUMP)]; }).action).toBe('hold');
+    expect(dependabot(s => { s.mergeable = 'CONFLICTING'; }).action).toBe('wait');
+    expect(dependabot(s => { s.headKicked = true; s.mergeable = 'CONFLICTING'; }).action).toBe('hold');
+    expect(dependabot(s => { s.headKicked = true; s.reviewFailed = true; }).action).toBe('hold');
+  });
+
+  it('skips what is not a plain update, is labelled, or only looks like Dependabot', () => {
+    expect(dependabot(s => { s.bumpProblem = 'vite 8.4.1 → 9.0.0'; }).action).toBe('skip');
+    expect(dependabot(s => { s.bumpProblem = undefined; }).action).toBe('skip');
+    for (const l of ['hold', 'stuck', 'needs-maintainer']) expect(dependabot(s => { s.pr.labels = [l]; }).action).toBe('skip');
+    expect(dependabot(s => { s.pr.author = { login: 'someone', type: 'User' }; }).action).toBe('skip');
+    expect(dependabot(s => { s.humanChangesRequested = true; }).action).toBe('skip');
   });
 });

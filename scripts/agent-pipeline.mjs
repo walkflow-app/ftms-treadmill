@@ -9,20 +9,24 @@
 //   node scripts/agent-pipeline.mjs sweep                        decide and act for every open pull request
 //   node scripts/agent-pipeline.mjs check-fix <pr> <sha> <paths> may this fix be pushed? (agent-fix.yml; paths NUL-separated)
 //
-// (Copied from walkflow's scripts/agent-pipeline.mjs; only the lists below and two lines this repository's lint wants differ: toSorted, Object.assign. Change both together.)
 // Off unless the repository variable AGENT_PIPELINE is "on"; then reviews are a comment, as before.
+//
+// The same file, byte for byte, in walkflow, ftms-treadmill and route-store: change it in walkflow, then copy it. What differs
+// is in pipeline-config.mjs and paths.mjs. The job `copies` in the CI of the other two says when they are behind.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { SAFETY, TRUST } from './paths.mjs';
+import { CHECKLIST, HOME, LIBRARY, PROTECTED, REQUIRED_CHECKS, UNREVIEWED_LINES } from './pipeline-config.mjs';
 
 export const WRITER = 'walkflow-writer[bot]';
 export const REVIEWER = 'walkflow-reviewer[bot]';
-export const REQUIRED_CHECKS = ['test', 'safety-gate'];
+const DEPENDABOT = 'dependabot[bot]';
 /** The message of the empty commit that starts the checks of a pull request made with the workflow token */
 const KICK_MESSAGE = 'ci: start the checks (agent pipeline)';
-export const LIMITS = { reviews: 4, mergesPerDay: 5, unreviewedLines: 30, staleHours: 6 };
+export const LIMITS = { reviews: 4, mergesPerDay: 5, unreviewedLines: UNREVIEWED_LINES, staleHours: 6 };
 const MEMBERS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 /** The association a pull request or issue shows says CONTRIBUTOR for a member who keeps the membership private. So a login that is not a member by
  *  its association is asked of the organisation (the writer's token, the app needs "Members: read"). Anything but a clear yes counts as outside. */
@@ -31,23 +35,19 @@ const VERDICTS = ['OK', 'OK with remarks', 'changes needed', 'blocking'];
 /** The review state each verdict is submitted as; a marker that does not match its review is not believed */
 const STATE = { OK: 'APPROVED', 'OK with remarks': 'COMMENTED', 'changes needed': 'CHANGES_REQUESTED', blocking: 'CHANGES_REQUESTED' };
 
-// What reaches the belt (SAFETY: a check on the treadmill before the release) and what talks to
-// others (TRUST: no treadmill) are listed in scripts/paths.mjs, shared with the safety gate
+// What reaches the belt (SAFETY: test first, reviewed with care) and what talks to others (TRUST) are listed in
+// scripts/paths.mjs, shared with the safety gate. The label needs-hardware is set on purpose, never by a path (release-gate.mjs)
 export { SAFETY, TRUST };
-/** Never merged by an agent: the rules (CLAUDE.md, .claude/, .github/, scripts/), the build and test configuration, dependencies
- *  until their own rule, and the legal pages: the stop list of meta process/PRINCIPLES.md. A deny list */
-export const PROTECTED = [
-  /^\.github\//, /^\.claude\//, /(^|\/)CLAUDE\.md$/, /^scripts\//, /^tests\/architecture\.test\.ts$/,
-  /^package(-lock)?\.json$/, /^\.npmrc$/, /^\.nvmrc$/, /^\.node-version$/, /^\.husky\//,
-  /^\.oxlintrc\.json$/, /^knip\.json$/, /^tsconfig[^/]*\.json$/, /^vitest\.config/,
-  /^release-please-config\.json$/, /^\.release-please-manifest\.json$/,
-  // The promises of the library: a change is a `safety` commit and a minor version, merged by the maintainer (no test is demanded for a wording)
-  /^docs\/LIBRARY\.md$/,
-];
+// What an agent never merges (PROTECTED), and the checks `main` needs: pipeline-config.mjs
+export { PROTECTED, REQUIRED_CHECKS };
+/** A line of the checklist of the treadmill checks that is removed, ticked off or added as ticked */
+const CHECK_REMOVED = /^-\s*- \[[ xX]\]|^\+\s*- \[[xX]\]/m;
 const TEST = /\.test\.(ts|mjs)$/;
 const CONVENTIONAL = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert|safety)(\([^)]+\))?: \S/;
 /** The GitHub API lists at most this many files of a pull request; more and we cannot know what it changes */
 const MAX_FILES = 3000;
+/** A new version of the library that drives the belt (only the app has it as a dependency) */
+const libraryBump = patch => LIBRARY !== null && new RegExp(`^[+-]\\s*"${LIBRARY}":`, 'm').test(patch ?? '');
 
 // ---------- Pure decisions (tests/agent-pipeline.test.ts) ----------
 
@@ -57,9 +57,13 @@ const names = f => [f.filename, f.previous_filename].filter(Boolean);
 export function classify(files) {
   const all = files.flatMap(names);
   return {
-    safety: all.some(n => SAFETY.some(p => p.test(n))),
+    safety: all.some(n => SAFETY.some(p => p.test(n))) || files.some(f => f.filename === 'package.json' && libraryBump(f.patch)),
     trust: all.some(n => TRUST.some(p => p.test(n))),
-    protected: files.length >= MAX_FILES ? ['(too many files to check)'] : [...new Set(all.filter(n => PROTECTED.some(p => p.test(n))))],
+    protected: files.length >= MAX_FILES ? ['(too many files to check)'] : [...new Set([
+      ...all.filter(n => PROTECTED.some(p => p.test(n))),
+      // A hardware check removed, ticked off or added as ticked, or a patch too big for the API to show: only the maintainer merges it
+      ...files.filter(f => CHECKLIST !== null && names(f).includes(CHECKLIST) && (f.status === 'removed' || f.status === 'renamed' || f.patch === undefined && f.changes > 0 || CHECK_REMOVED.test(f.patch ?? ''))).map(() => CHECKLIST),
+    ])],
     removedTests: files.filter(f => f.status === 'removed' && TEST.test(f.filename)).map(f => f.filename),
     lines: files.reduce((s, f) => s + (f.additions ?? 0) + (f.deletions ?? 0), 0),
   };
@@ -72,6 +76,51 @@ export function sessionMerge(files, labels) {
     safety: c.safety,
     waits: [...c.protected, ...c.removedTests.map(f => `removed test ${f}`), ...labels.filter(l => l === 'hold' || l === 'needs-maintainer').map(l => `label ${l}`)],
   };
+}
+
+const NPM = 'https://registry.npmjs.org/';
+const RELEASE = /^(\d+)\.(\d+)\.\d+$/;
+/** Minor or patch: the same major version, and below 1.0 the same minor one (there a minor version may break) */
+const compatible = (a, b) => {
+  const [x, y] = [RELEASE.exec(a ?? ''), RELEASE.exec(b ?? '')];
+  return !!x && !!y && x[1] === y[1] && (x[1] !== '0' || x[2] === y[2]);
+};
+const isDev = e => !!(e?.dev || e?.optional || e?.devOptional);
+
+/**
+ * Why a pull request of Dependabot is not a plain update of npm packages the pipeline may merge, or null when it is: only
+ * version lines of the dependency blocks (minor or patch, not the library that drives the belt) and the lock file that follows
+ * from them, every package from npm. `before` and `after` are { pkg, lock }, the parsed files. Anything else is the PM's.
+ */
+export function bumpProblem(files, before, after) {
+  const other = files.filter(f => f.status !== 'modified' || !['package.json', 'package-lock.json'].includes(f.filename));
+  if (other.length) return `it changes ${other.map(f => f.filename).join(', ')}`;
+  if (!files.some(f => f.filename === 'package-lock.json')) return 'it changes no lock file';
+  const blocks = ['dependencies', 'devDependencies'];
+  const rest = ({ dependencies, devDependencies, ...more }) => [Object.keys(dependencies ?? {}).toSorted(), Object.keys(devDependencies ?? {}).toSorted(), more];
+  if (!isDeepStrictEqual(rest(before.pkg), rest(after.pkg))) return 'package.json changes in more than versions';
+  let direct = false;
+  for (const block of blocks) for (const [name, version] of Object.entries(after.pkg[block] ?? {})) {
+    const old = before.pkg[block][name];
+    if (old === version) continue;
+    direct = true;
+    if (name === LIBRARY || !compatible(old, version)) return `${name} ${old} → ${version}`;
+  }
+  const { packages: was, ...lockBefore } = before.lock;
+  const { packages: is, ...lockAfter } = after.lock;
+  if (!isDeepStrictEqual(lockBefore, lockAfter) || blocks.some(b => !isDeepStrictEqual(is['']?.[b], after.pkg[b]))) return 'the lock file does not fit package.json';
+  for (const [path, e] of Object.entries(is)) {
+    const old = was[path];
+    if (path === '' || isDeepStrictEqual(old, e)) continue;
+    const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+    if (name === LIBRARY || e.name !== old?.name || !e.resolved?.startsWith(`${NPM}${e.name ?? name}/-/`) || !e.integrity?.startsWith('sha512-'))
+      return `the lock file takes ${name} from somewhere else than its npm package`;
+    if (e.hasInstallScript && !old?.hasInstallScript) return `${name} brings a new install script`;
+    if (!isDev(e) && (!old || isDev(old))) return `${name} is a new runtime package`;
+    // Without a change in package.json the package itself is what is updated; otherwise it follows from one that is
+    if (!direct && old && !compatible(old.version, e.version)) return `${name} ${old.version} → ${e.version}`;
+  }
+  return null;
 }
 
 /** The verdict a review summary ends with ("Agent review: …"), or null */
@@ -100,6 +149,41 @@ const worst = verdicts => verdicts.reduce((a, v) => (VERDICTS.indexOf(v) > VERDI
 /** Who may open a pull request the pipeline takes on: a member, the writer app, or claude.yml (workflow token, branch claude/) */
 const agentPr = pr => pr.author.login === WRITER || (pr.author.login === 'github-actions[bot]' && pr.headRef.startsWith('claude/'));
 
+/** The reviews of the reviewer app whose marker fits the commit and the state they were submitted with */
+const agentReviews = s => s.reviews.filter(r => r.user === REVIEWER)
+  .map(r => Object.assign({}, r, { mark: readMarker('agent-review', r.body) }))
+  .filter(r => r.mark && r.mark.sha === r.commitId && STATE[r.mark.verdict] === r.state);
+
+const failedChecks = s => REQUIRED_CHECKS.filter(n => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(s.checks[n] ?? ''));
+
+/**
+ * A plain update of Dependabot (bumpProblem says null): green checks, then one empty commit by the app, which starts the checks
+ * again and the review (a run Dependabot starts gets no secrets), then the merge on `OK`. No fix agent: whatever is not `OK`
+ * or not green is `stuck`, for the PM.
+ */
+function decideBump(s, out, stale) {
+  const { pr } = s;
+  if (s.humanChangesRequested) return out('skip', 'a person requested changes');
+  if (s.mergeable === 'CONFLICTING')
+    return s.headKicked ? out('hold', 'a conflict with main, and Dependabot does not rebase a branch with a commit of ours') : out('wait', 'Dependabot solves the conflict');
+  const failed = failedChecks(s);
+  if (failed.length) return out('hold', `${failed.join(', ')} fails with this update`);
+  const pending = REQUIRED_CHECKS.filter(n => s.checks[n] !== 'success');
+  if (pending.length) return stale ? out('hold', `${pending.join(', ')} did not finish in ${LIMITS.staleHours} hours`) : out('wait', `waiting for ${pending.join(', ')}`);
+  const onHead = agentReviews(s).filter(r => r.commitId === pr.headSha);
+  if (!onHead.length) {
+    if (!s.headKicked) return out('kick', 'the checks are green: start the review', { sha: pr.headSha });
+    if (s.reviewFailed) return out('hold', 'the review failed');
+    return stale && !s.running.review ? out('hold', `no review after ${LIMITS.staleHours} hours`) : out('wait', 'waiting for the review');
+  }
+  const verdict = worst(onHead.map(r => r.mark.verdict));
+  if (verdict !== 'OK') return out('hold', `the review says ${verdict}`);
+  if (s.mergeable !== 'MERGEABLE') return stale ? out('hold', `GitHub still says ${s.mergeable}`) : out('wait', `GitHub says ${s.mergeable}`);
+  if (!CONVENTIONAL.test(pr.title) || onHead.some(r => r.mark.title !== pr.title)) return out('hold', 'the title is not a Conventional Commit, or changed after the review');
+  if (s.mergedToday >= LIMITS.mergesPerDay) return out('wait', `${LIMITS.mergesPerDay} agent merges today`);
+  return out('merge', 'a plain update: reviewed and green', { sha: pr.headSha });
+}
+
 /**
  * What to do next with one pull request. `s` is what the sweep read from GitHub (see readState). Returns
  * { action: 'skip' | 'wait' | 'hold' | 'kick' | 'fix' | 'update' | 'merge', reason, mode?, sha?, safety, addLabels }.
@@ -125,7 +209,8 @@ export function decide(s) {
   // makes it with the workflow token
   if (pr.headRef.startsWith('release-please--'))
     return needsChecks ? out('kick', 'the release pull request has no checks yet', { sha: pr.headSha }) : out('skip', 'release pull request');
-  if (pr.headRef.startsWith('dependabot/')) return out('skip', 'Dependabot pull request');
+  const bump = pr.headRef.startsWith('dependabot/');
+  if (bump && (pr.author.login !== DEPENDABOT || s.bumpProblem !== null)) return out('skip', `Dependabot pull request, for the PM: ${s.bumpProblem ?? 'not a plain update'}`);
   if (pr.labels.includes('hold')) return out('skip', 'labelled for the maintainer');
   // Also what is labelled `needs-maintainer` (a stop-list item: the maintainer decides) or `stuck` (the pipeline gave up: the PM
   // looks) gets its checks (neither can merge without them), but nothing else: the same rules as below for whose pull request it may be
@@ -134,6 +219,7 @@ export function decide(s) {
     return needsChecks && agentPr(pr) && !s.issueAuthors.some(a => !MEMBERS.has(a))
       ? out('kick', `it has no checks yet, and nobody can merge it without them`, { sha: pr.headSha })
       : out('skip', parked === 'stuck' ? 'labelled stuck: the PM looks' : 'labelled for the maintainer');
+  if (bump) return decideBump(s, out, stale);
   if (pr.author.type === 'Bot' && !agentPr(pr)) return out('skip', `opened by ${pr.author.login}`);
   if (pr.author.type !== 'Bot' && !MEMBERS.has(pr.authorAssociation)) return out('skip', 'author outside the organisation');
   if (agentPr(pr) && s.issueAuthors.some(a => !MEMBERS.has(a)))
@@ -154,9 +240,7 @@ export function decide(s) {
   if (pr.author.login === 'github-actions[bot]' && s.headKicked && !REQUIRED_CHECKS.some(n => n in s.checks) && !conflicting)
     return unknown && !stale ? out('wait', 'GitHub does not know yet whether there is a conflict') : out('hold', 'the checks did not start after the kick');
 
-  const reviews = s.reviews.filter(r => r.user === REVIEWER)
-    .map(r => Object.assign({}, r, { mark: readMarker('agent-review', r.body) }))
-    .filter(r => r.mark && r.mark.sha === r.commitId && STATE[r.mark.verdict] === r.state);
+  const reviews = agentReviews(s);
   const counted = new Set(reviews.filter(r => !s.holdResetAt || r.submittedAt > s.holdResetAt).map(r => r.commitId)).size;
   const fixed = (sha, mode) => s.comments.some(c => {
     const m = c.user === WRITER ? readMarker('agent-fix', c.body) : null;
@@ -211,7 +295,7 @@ export function decide(s) {
   }
 
   // Ready but for the checks, main, and the title
-  const failed = REQUIRED_CHECKS.filter(n => ['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale'].includes(s.checks[n] ?? ''));
+  const failed = failedChecks(s);
   if (failed.length)
     return fixed(pr.headSha, 'checks') ? out('hold', `${failed.join(', ')} still fails after one fix`)
       : out('fix', `${failed.join(', ')} fails`, { mode: 'checks', sha: pr.headSha });
@@ -246,20 +330,27 @@ export const holdLabel = d => d.label ?? 'stuck';
 /** The line in the head commit that says the change was reviewed locally: then GitHub does not review it again */
 const LOCAL_REVIEW = /^Local-Review: *done *\r?$/im;
 
+/** A merge of main that GitHub made itself (update-branch: committed by web-flow and signed) */
+const mergedByGitHub = c => c?.parents?.length === 2 && c.committer?.login === 'web-flow' && !!c.commit.verification?.verified;
+
 /**
- * Was the head commit reviewed locally? Believed only on a person's pull request (never an agent's). `commit` and `parent`
- * (its first parent, read only for a merge) are as the API returns them. A merge of main that GitHub made itself
- * (update-branch: committed by web-flow and signed) keeps what its first parent said.
+ * Was the head commit reviewed locally? Believed only on a person's pull request (never an agent's). `chain` is the head
+ * commit and, as long as each is a merge of main that GitHub made, its first parents, as the API returns them: such a merge
+ * keeps what the commit under it said, however many of them there are.
  */
-export function reviewedLocally(pr, commit, parent) {
+export function reviewedLocally(pr, ...chain) {
   if (pr.author.type !== 'User') return false;
-  const updated = commit.parents?.length === 2 && commit.committer?.login === 'web-flow' && commit.commit.verification?.verified;
-  return LOCAL_REVIEW.test((updated && parent ? parent : commit).commit.message);
+  const own = chain.find(c => !mergedByGitHub(c));
+  return !!own && LOCAL_REVIEW.test(own.commit.message);
 }
 
+/** More merges of main in a row than this are not followed: then GitHub reviews */
+const MAX_MERGES = 20;
+
 function readLocalReview(author, commit) {
-  const parent = commit.parents?.length === 2 ? api(`repos/${REPO}/commits/${commit.parents[0].sha}`) : undefined;
-  return reviewedLocally({ author }, commit, parent);
+  const chain = [commit];
+  while (mergedByGitHub(chain.at(-1)) && chain.length <= MAX_MERGES) chain.push(api(`repos/${REPO}/commits/${chain.at(-1).parents[0].sha}`));
+  return reviewedLocally({ author }, ...chain);
 }
 
 /** May the patch of a fix be pushed? It must not reach a protected file */
@@ -270,7 +361,7 @@ export function checkFix(paths) {
 
 // ---------- GitHub ----------
 
-const REPO = process.env.GITHUB_REPOSITORY ?? 'walkflow-app/ftms-treadmill';
+const REPO = process.env.GITHUB_REPOSITORY ?? HOME;
 const gh = (args, { token, input } = {}) => execFileSync('gh', args, {
   encoding: 'utf8', input, maxBuffer: 64 << 20, env: { ...process.env, ...(token ? { GH_TOKEN: token } : {}) },
 });
@@ -285,6 +376,15 @@ function isOrgMember(login) {
     memberCache.set(login, yes);
   }
   return memberCache.get(login);
+}
+
+/** package.json and the lock file at a commit */
+const manifests = sha => Object.fromEntries([['pkg', 'package.json'], ['lock', 'package-lock.json']]
+  .map(([key, path]) => [key, JSON.parse(gh(['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${REPO}/contents/${path}?ref=${sha}`]))]));
+
+function readBump(p, files) {
+  if (!p.head.ref.startsWith('dependabot/npm_and_yarn/')) return 'not an npm update';
+  return bumpProblem(files, manifests(api(`repos/${REPO}/compare/${p.base.sha}...${p.head.sha}`).merge_base_commit.sha), manifests(p.head.sha));
 }
 
 function readState(n, pipeline) {
@@ -320,6 +420,7 @@ function readState(n, pipeline) {
   const merged = JSON.parse(gh(['api', '-X', 'GET', 'search/issues', '-f', `q=repo:${REPO} is:pr is:merged merged:>=${today}`])).items ?? [];
   const mergedToday = merged.filter(i => api(`repos/${REPO}/pulls/${i.number}`).merged_by?.login === WRITER).length;
   const commit = api(`repos/${REPO}/commits/${head}`);
+  const files = pages(`repos/${REPO}/pulls/${n}/files?per_page=100`);
   return {
     pipeline,
     pr: {
@@ -327,7 +428,9 @@ function readState(n, pipeline) {
       author: { login: p.user.login, type: p.user.type }, authorAssociation: resolveMember(p.user.login, p.author_association, isOrgMember), title: p.title,
       labels: p.labels.map(l => l.name),
     },
-    files: pages(`repos/${REPO}/pulls/${n}/files?per_page=100`),
+    files,
+    // null: a plain update of npm packages; else why not
+    bumpProblem: p.user.login === DEPENDABOT ? readBump(p, files) : undefined,
     issueAuthors: g.closingIssuesReferences.nodes.map(i => resolveMember(i.author?.login, i.authorAssociation, isOrgMember)),
     reviews,
     localReview: readLocalReview({ type: p.user.type }, commit),
