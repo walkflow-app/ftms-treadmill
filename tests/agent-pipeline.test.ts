@@ -542,6 +542,36 @@ describe('agent pipeline: dependency updates of Dependabot', () => {
     expect(to({ vite: '8.5.0' }, { '': { name: 'x', version: '1.0.0', devDependencies: { vite: '8.4.1' } } })).toMatch(/lock file/);
   });
 
+  it('takes a new package only as one more platform of a package that is there', () => {
+    const optional = { optional: true, os: ['linux'], cpu: ['x64'] };
+    const parent = (version: string, wants: object) => ({ 'node_modules/vite': entry('vite', version, { optionalDependencies: wants }) });
+    const old = side(from.pkg.devDependencies, { ...parent('8.4.1', { '@vite/linux-x64': '8.4.1' }), 'node_modules/@vite/linux-x64': entry('@vite/linux-x64', '8.4.1', optional),
+      'node_modules/@plain/a': entry('@plain/a', '1.0.0') });
+    const add = (name: string, more: object = {}, wants: object = { [name]: '8.5.0' }) => bumpProblem(both, old, side({ ...from.pkg.devDependencies, vite: '8.5.0' }, {
+      ...parent('8.5.0', wants), [`node_modules/${name}`]: entry(name, '8.5.0', { optional: true, os: ['android'], cpu: ['arm64'], ...more }) }));
+    const android = '@vite/android-arm64';
+    expect(add(android)).toBeNull();
+    expect(add(android, { os: undefined, cpu: ['wasm32'] })).toBeNull();
+    // Not optional, for every platform, nobody there asks for exactly this version
+    for (const more of [{ optional: undefined }, { os: undefined, cpu: undefined }, { os: [], cpu: [] }, { os: ['!aix'], cpu: undefined }, { os: ['any'], cpu: undefined }]) expect(add(android, more)).toMatch(/new package/);
+    for (const wants of [{}, { [android]: '^8.5.0' }, { [android]: '8.4.1' }]) expect(add(android, {}, wants)).toMatch(/new package/);
+    // Another scope, a scope without platform packages, no scope
+    for (const name of ['@other/android-arm64', '@plain/android-arm64', 'vite-android-arm64']) expect(add(name)).toMatch(/new package/);
+    // The other checks hold for it too
+    expect(add(android, { hasInstallScript: true })).toMatch(/install script/);
+    expect(add(android, { dev: undefined })).toMatch(/runtime/);
+    expect(add(android, { resolved: 'https://example.org/x.tgz' })).toMatch(/somewhere else/);
+    // Only a package that was there before can bring one, not another new one
+    expect(bumpProblem(both, old, side({ ...from.pkg.devDependencies, vite: '8.5.0' }, { ...parent('8.5.0', { '@vite/evil': '8.5.0' }),
+      'node_modules/@vite/evil': entry('@vite/evil', '8.5.0', { optional: true, os: ['android'], optionalDependencies: { [android]: '8.5.0' } }),
+      [`node_modules/${android}`]: entry(android, '8.5.0', { optional: true, os: ['android'] }) }))).toMatch(/android-arm64 is a new package/);
+    // Nor the lock file's own entry, which nothing compares with package.json
+    const dev = { ...from.pkg.devDependencies, vite: '8.5.0' };
+    expect(add(android, {}, {})).toMatch(/new package/);
+    expect(bumpProblem(both, old, side(dev, { '': { name: 'x', version: '1.0.0', devDependencies: dev, optionalDependencies: { [android]: '8.5.0' } },
+      [`node_modules/${android}`]: entry(android, '8.5.0', { optional: true, os: ['android'] }) }))).toMatch(/new package/);
+  });
+
   it('a lock file alone: minor and patch of packages that are there', () => {
     const lock = (extra: object) => bumpProblem(lockOnly, side({ vite: '8.4.1' }, { 'node_modules/cross-spawn': entry('cross-spawn', '7.0.6') }), side({ vite: '8.4.1' }, { ...extra }));
     expect(lock({ 'node_modules/cross-spawn': entry('cross-spawn', '7.1.2') })).toBeNull();

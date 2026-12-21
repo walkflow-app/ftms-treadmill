@@ -88,6 +88,22 @@ const compatible = (a, b) => {
   return !!x && !!y && x[1] === y[1] && (x[1] !== '0' || x[2] === y[2]);
 };
 const isDev = e => !!(e?.dev || e?.devOptional);
+const nameOf = path => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+/** It names the systems or processors it is for; "all but one" (`!aix`) and `any` are no limit */
+const limits = list => [list ?? []].flat().some(v => v !== 'any' && !v.startsWith('!'));
+/** Installed only on some systems or processors, and only if it can be */
+const forPlatform = e => !!e.optional && (limits(e.os) || limits(e.cpu));
+/**
+ * One more platform of a package that is there (TypeScript for Android next to TypeScript for Linux): its scope had packages for
+ * a platform before, and a package that was there asks for exactly this version. `was` and `is` are the packages of the lock files
+ */
+const platformVariant = (name, e, was, is) => {
+  const scope = /^@[^/]+\//.exec(name)?.[0];
+  const known = new Set(Object.keys(was).map(nameOf));
+  return !!scope && forPlatform(e)
+    && Object.entries(was).some(([path, o]) => nameOf(path).startsWith(scope) && forPlatform(o))
+    && Object.entries(is).some(([path, p]) => path !== '' && known.has(nameOf(path)) && p.optionalDependencies?.[name] === e.version);
+};
 
 /**
  * Why a pull request of Dependabot is not a plain update of npm packages the pipeline may merge, or null when it is: only
@@ -111,7 +127,6 @@ export function bumpProblem(files, before, after) {
   const { packages: was, ...lockBefore } = before.lock;
   const { packages: is, ...lockAfter } = after.lock;
   if (!isDeepStrictEqual(lockBefore, lockAfter) || blocks.some(b => !isDeepStrictEqual(is['']?.[b], after.pkg[b]))) return 'the lock file does not fit package.json';
-  const nameOf = path => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
   const known = new Set(Object.keys(was).map(nameOf));
   for (const [path, e] of Object.entries(is)) {
     const old = was[path];
@@ -121,7 +136,7 @@ export function bumpProblem(files, before, after) {
     if (name === LIBRARY || e.name !== old?.name || !VERSION.test(e.version ?? '') || e.resolved !== `${NPM}${real}/-/${real.split('/').pop()}-${e.version}.tgz` || !e.integrity?.startsWith('sha512-'))
       return `the lock file takes ${name} from somewhere else than its npm package`;
     // Dev packages too: the app bundles some of them, so a new one can be code that ships
-    if (!known.has(name)) return `${name} is a new package`;
+    if (!known.has(name) && !platformVariant(name, e, was, is)) return `${name} is a new package`;
     if (e.hasInstallScript && !old?.hasInstallScript) return `${name} brings a new install script`;
     if (!isDev(e) && (!old || isDev(old))) return `${name} becomes a runtime package`;
     // Without a change in package.json the package itself is what is updated; otherwise it follows from one that is
