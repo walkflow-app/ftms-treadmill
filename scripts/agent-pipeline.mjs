@@ -85,7 +85,7 @@ const compatible = (a, b) => {
   const [x, y] = [RELEASE.exec(a ?? ''), RELEASE.exec(b ?? '')];
   return !!x && !!y && x[1] === y[1] && (x[1] !== '0' || x[2] === y[2]);
 };
-const isDev = e => !!(e?.dev || e?.optional || e?.devOptional);
+const isDev = e => !!(e?.dev || e?.devOptional);
 
 /**
  * Why a pull request of Dependabot is not a plain update of npm packages the pipeline may merge, or null when it is: only
@@ -109,14 +109,19 @@ export function bumpProblem(files, before, after) {
   const { packages: was, ...lockBefore } = before.lock;
   const { packages: is, ...lockAfter } = after.lock;
   if (!isDeepStrictEqual(lockBefore, lockAfter) || blocks.some(b => !isDeepStrictEqual(is['']?.[b], after.pkg[b]))) return 'the lock file does not fit package.json';
+  const nameOf = path => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+  const known = new Set(Object.keys(was).map(nameOf));
   for (const [path, e] of Object.entries(is)) {
     const old = was[path];
     if (path === '' || isDeepStrictEqual(old, e)) continue;
-    const name = path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
-    if (name === LIBRARY || e.name !== old?.name || !e.resolved?.startsWith(`${NPM}${e.name ?? name}/-/`) || !e.integrity?.startsWith('sha512-'))
+    const name = nameOf(path);
+    const real = e.name ?? name;
+    if (name === LIBRARY || e.name !== old?.name || e.resolved !== `${NPM}${real}/-/${real.split('/').pop()}-${e.version}.tgz` || !e.integrity?.startsWith('sha512-'))
       return `the lock file takes ${name} from somewhere else than its npm package`;
+    // Dev packages too: the app bundles some of them, so a new one can be code that ships
+    if (!known.has(name)) return `${name} is a new package`;
     if (e.hasInstallScript && !old?.hasInstallScript) return `${name} brings a new install script`;
-    if (!isDev(e) && (!old || isDev(old))) return `${name} is a new runtime package`;
+    if (!isDev(e) && (!old || isDev(old))) return `${name} becomes a runtime package`;
     // Without a change in package.json the package itself is what is updated; otherwise it follows from one that is
     if (!direct && old && !compatible(old.version, e.version)) return `${name} ${old.version} → ${e.version}`;
   }
@@ -330,8 +335,9 @@ export const holdLabel = d => d.label ?? 'stuck';
 /** The line in the head commit that says the change was reviewed locally: then GitHub does not review it again */
 const LOCAL_REVIEW = /^Local-Review: *done *\r?$/im;
 
-/** A merge of main that GitHub made itself (update-branch: committed by web-flow and signed) */
-const mergedByGitHub = c => c?.parents?.length === 2 && c.committer?.login === 'web-flow' && !!c.commit.verification?.verified;
+/** A merge of main that GitHub made itself (update-branch: committed by web-flow and signed). `ofMain` is set by readLocalReview:
+ *  GitHub merges other branches the same way, and what those bring nobody reviewed */
+const mergedByGitHub = c => c?.parents?.length === 2 && c.committer?.login === 'web-flow' && !!c.commit.verification?.verified && c.ofMain === true;
 
 /**
  * Was the head commit reviewed locally? Believed only on a person's pull request (never an agent's). `chain` is the head
@@ -347,9 +353,11 @@ export function reviewedLocally(pr, ...chain) {
 /** More merges of main in a row than this are not followed: then GitHub reviews */
 const MAX_MERGES = 20;
 
-function readLocalReview(author, commit) {
-  const chain = [commit];
-  while (mergedByGitHub(chain.at(-1)) && chain.length <= MAX_MERGES) chain.push(api(`repos/${REPO}/commits/${chain.at(-1).parents[0].sha}`));
+function readLocalReview(author, commit, base) {
+  const read = c => (c.parents?.length === 2
+    ? Object.assign({}, c, { ofMain: ['behind', 'identical'].includes(api(`repos/${REPO}/compare/${base}...${c.parents[1].sha}`).status) }) : c);
+  const chain = [read(commit)];
+  while (mergedByGitHub(chain.at(-1)) && chain.length <= MAX_MERGES) chain.push(read(api(`repos/${REPO}/commits/${chain.at(-1).parents[0].sha}`)));
   return reviewedLocally({ author }, ...chain);
 }
 
@@ -433,7 +441,7 @@ function readState(n, pipeline) {
     bumpProblem: p.user.login === DEPENDABOT ? readBump(p, files) : undefined,
     issueAuthors: g.closingIssuesReferences.nodes.map(i => resolveMember(i.author?.login, i.authorAssociation, isOrgMember)),
     reviews,
-    localReview: readLocalReview({ type: p.user.type }, commit),
+    localReview: readLocalReview({ type: p.user.type }, commit, p.base.ref),
     comments: pages(`repos/${REPO}/issues/${n}/comments?per_page=100`).map(c => ({ user: c.user?.login, body: c.body })),
     checks,
     mergeable: g.mergeable,
@@ -540,7 +548,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const [cmd, ...args] = process.argv.slice(2);
   if (cmd === 'local-review') {
     const p = api(`repos/${REPO}/pulls/${args[0]}`);
-    console.log(`local=${readLocalReview({ type: p.user.type }, api(`repos/${REPO}/commits/${p.head.sha}`))}`);
+    console.log(`local=${readLocalReview({ type: p.user.type }, api(`repos/${REPO}/commits/${p.head.sha}`), p.base.ref)}`);
   } else if (cmd === 'protected') {
     // Exit code 0: the session may merge after green checks; anything else: it waits for the maintainer's "merge #N"
     const p = api(`repos/${REPO}/pulls/${args[0]}`);

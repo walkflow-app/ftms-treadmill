@@ -437,7 +437,7 @@ describe('reviewed locally: no review on GitHub', () => {
   const reviewed = commit('fix: x\n\nLocal-Review: done\n');
   const merge = (over = {}) => ({
     commit: { message: "Merge branch 'main' into x", verification: { verified: true } },
-    committer: { login: 'web-flow' }, parents: [{ sha: 'a' }, { sha: 'b' }], ...over,
+    committer: { login: 'web-flow' }, parents: [{ sha: 'a' }, { sha: 'b' }], ofMain: true, ...over,
   });
 
   it('reads the line of the head commit, on a person\'s pull request only', () => {
@@ -459,6 +459,9 @@ describe('reviewed locally: no review on GitHub', () => {
     expect(reviewedLocally(person, merge(), commit('fix: x'), reviewed)).toBe(false);
     expect(reviewedLocally(person, merge(), merge({ committer: { login: 'someone' } }), reviewed)).toBe(false);
     expect(reviewedLocally(person, merge(), merge())).toBe(false);
+    // A merge GitHub made, but of another branch than main: nobody reviewed that
+    expect(reviewedLocally(person, merge({ ofMain: false }), reviewed)).toBe(false);
+    expect(reviewedLocally(person, merge(), merge({ ofMain: undefined }), reviewed)).toBe(false);
   });
 
   it('counts as OK; a review of the commit on GitHub counts before it', () => {
@@ -502,7 +505,8 @@ describe('agent pipeline: dependency updates of Dependabot', () => {
 
   it('takes version lines only: minor and patch, with their packages from npm', () => {
     expect(to({ vite: '8.5.0', knip: '6.1.1', esbuild: '0.28.3' })).toBeNull();
-    expect(to({ vite: '8.5.0' }, { 'node_modules/tiny': entry('tiny', '1.0.0') })).toBeNull();
+    // The same package once more, in another place
+    expect(to({ vite: '8.5.0' }, { 'node_modules/vite/node_modules/knip': entry('knip', '6.1.0') })).toBeNull();
   });
 
   it('leaves a major version, 0.x included, and a prerelease to the PM', () => {
@@ -519,14 +523,19 @@ describe('agent pipeline: dependency updates of Dependabot', () => {
     expect(bumpProblem(both, from, side({ ...less }))).toMatch(/package\.json/);
   });
 
-  it('reads the lock file: another source, a new install script, a new runtime package', () => {
+  it('reads the lock file: another source, a new install script, a new package', () => {
     const bad = (more: object) => to({ vite: '8.5.0' }, { 'node_modules/vite': entry('vite', '8.5.0', more) });
     expect(bad({ resolved: 'https://example.org/vite.tgz' })).toMatch(/vite/);
     expect(bad({ resolved: `${NPM}other/-/other-8.5.0.tgz` })).toMatch(/vite/);
     expect(bad({ integrity: undefined })).toMatch(/vite/);
     expect(bad({ hasInstallScript: true })).toMatch(/install script/);
     expect(bad({ dev: undefined })).toMatch(/runtime/);
-    expect(to({ vite: '8.5.0' }, { 'node_modules/tiny': entry('tiny', '1.0.0', { dev: undefined }) })).toMatch(/runtime/);
+    // Also as a dev package: the app bundles some of them, so a new one can be code that ships
+    for (const more of [{}, { dev: undefined }, { dev: undefined, optional: true }])
+      expect(to({ vite: '8.5.0' }, { 'node_modules/tiny': entry('tiny', '1.0.0', more) })).toMatch(/tiny is a new package/);
+    expect(bad({ dev: undefined, optional: true })).toMatch(/runtime/);
+    expect(bad({ resolved: `${NPM}vite/-/../../evil/-/evil-1.0.0.tgz` })).toMatch(/vite/);
+    expect(bad({ resolved: `${NPM}vite/-/vite-8.4.9.tgz` })).toMatch(/vite/);
     // package.json says one version, the lock file another
     expect(to({ vite: '8.5.0' }, { '': { name: 'x', version: '1.0.0', devDependencies: { vite: '8.4.1' } } })).toMatch(/lock file/);
   });
