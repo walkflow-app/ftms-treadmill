@@ -73,6 +73,9 @@ npm run example                                                  # drives the si
 - **Stop list** (only these wait for the maintainer): approving a feature; scope, non-goals, what a person sees; a new runtime
   dependency; data that leaves the device or a new third party; money or an account; the treadmill and `/hardware-ok`; facts only
   the maintainer has; secrets, settings, rulesets; publishing; the rules themselves (`CLAUDE.md`, `.claude/`, workflows, gates).
+- **Between the steps** of approved or requested work an agent does not ask: it starts the next one and says so (review, issue,
+  pull request, merge where nothing waits for the maintainer). After a merge it cleans up unasked: its own branch, its own
+  servers, `main` pulled, the board, the roadmap.
 - **Handing back:** for a stop-list item the label `needs-maintainer` and a line `Stop: <item>`; anything else is yours to decide,
   or `stuck` (the pipeline's label; the PM looks). A material spec gap: a `Spec gap:` comment with a proposal and `Stop:`.
 - **A rule that does not fit:** follow the principles as far as you can, and write the rule with a proposed change under

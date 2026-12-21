@@ -45,3 +45,23 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
           TITLE: ${{ github.event.pull_request.title }}
+
+  # Files that are the same in walkflow, where they are changed first. Red means: copy them from there. Not a required check.
+  # The pinned version of an action may differ: Dependabot moves it in each repository on its own
+  copies:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The same as in walkflow?
+        run: |
+          plain() { sed -E 's/(uses: [^@]+@).*/\1/' "$1"; }
+          status=0
+          for f in scripts/agent-pipeline.mjs .claude/hooks/guard-signals.mjs .github/scripts/review-model.sh .github/workflows/triage.yml .github/workflows/agent-fix.yml .github/workflows/agent-pipeline.yml; do
+            curl -fsS --retry 3 "https://raw.githubusercontent.com/walkflow-app/walkflow/main/$f" -o "$RUNNER_TEMP/theirs"
+            if ! diff <(plain "$RUNNER_TEMP/theirs") <(plain "$f"); then
+              echo "::error file=$f::$f differs from walkflow's main (the diff is in the log)"
+              status=1
+            fi
+          done
+          exit $status

@@ -25,12 +25,14 @@ concurrency:
 jobs:
   plan:
     # Not for drafts, pull requests from forks (they get no secrets) or pull requests of bots other than the writer app
-    # (release-please, Dependabot); a new commit only with the pipeline on
+    # (release-please); one of Dependabot only after the commit of the writer app (a plain update, agent-pipeline.mjs; a run
+    # Dependabot itself starts gets no secrets); a new commit only with the pipeline on
     if: >-
       !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.user.type != 'Bot' || github.event.pull_request.user.login == 'walkflow-writer[bot]' ||
-        (github.event.pull_request.user.login == 'github-actions[bot]' && startsWith(github.event.pull_request.head.ref, 'claude/'))) &&
+        (github.event.pull_request.user.login == 'github-actions[bot]' && startsWith(github.event.pull_request.head.ref, 'claude/')) ||
+        (github.event.pull_request.user.login == 'dependabot[bot]' && github.event.sender.login == 'walkflow-writer[bot]')) &&
       (github.event.action != 'synchronize' || vars.AGENT_PIPELINE == 'on')
     runs-on: ubuntu-latest
     outputs:
@@ -96,8 +98,8 @@ jobs:
           github_token: ${{ github.token }}
           # The pull requests of the builder agent have github-actions as their author, and the app walkflow-writer starts the checks
           # with an empty commit; the action runs only when the author of the pull request and the one who started the run have
-          # write access or are allowed bots. Exactly these two, never '*'.
-          allowed_bots: github-actions,walkflow-writer
+          # write access or are allowed bots; dependabot is the author of its updates. Exactly these three, never '*'.
+          allowed_bots: github-actions,walkflow-writer,dependabot
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} of ${{ github.repository }}, at commit
             ${{ github.event.pull_request.head.sha }}.
