@@ -17,9 +17,7 @@ class WebBluetoothDevice implements BleDevice {
     this.listeners = [];
     this.services.clear();
     this.chars.clear();
-    const cb = this.disconnectCb;
-    this.disconnectCb = null;
-    cb?.();
+    this.disconnectCb?.(); // once per connection: connect() listens again
   };
 
   constructor(private readonly dev: BluetoothDevice) {}
@@ -29,8 +27,10 @@ class WebBluetoothDevice implements BleDevice {
 
   async connect() {
     if (!this.dev.gatt) throw new TreadmillError('no-gatt');
-    this.dev.addEventListener('gattserverdisconnected', this.handleDisconnect);
     this.server = await this.dev.gatt.connect();
+    // Only now: an attempt that failed must leave nothing on the device, which the browser hands out again for the next one.
+    // Added twice (two attempts at once) it is still one listener
+    this.dev.addEventListener('gattserverdisconnected', this.handleDisconnect);
   }
 
   disconnect() {
