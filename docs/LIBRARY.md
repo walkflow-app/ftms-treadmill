@@ -100,8 +100,9 @@ The app has four codes of its own in the same style, for the limit it stores and
 
 Control lost and a standstill are not notices: the first is a Machine Status (`machineStatus` event), the second an `ended` reason.
 
-Only `connect` throws, with the adapter's own error (no device chosen, no FTMS), or a `TreadmillError` (`superseded`) when a
-newer `connect()` took over meanwhile. A failed write is a `TreadmillError`
+Only `connect` throws, with the adapter's own error (no device chosen, no FTMS), or a `TreadmillError` (`superseded` when a
+newer `connect()` took over meanwhile, `not-connected` when `disconnect()` was called or the connection was lost before it was
+ready). A failed write is a `TreadmillError`
 (`no-gatt`, `not-connected`, `write-timeout`; `superseded` is only thrown by `connect`), which the library catches itself and reports as `write-failed`. Machine Status and
 Control Point answers stay what the protocol says (`MachineEvent`, `ControlPointResponse`); the app describes them in its
 language. The `log` event carries protocol lines only (bytes sent, an answer that could not be read).
