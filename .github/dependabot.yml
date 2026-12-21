@@ -14,5 +14,7 @@ updates:
     commit-message:
       prefix: build
     groups:
+      # A major version comes on its own: the pipeline merges only minor and patch updates (agent-pipeline.mjs, bumpProblem)
       dev-dependencies:
         dependency-type: development
+        update-types: [minor, patch]

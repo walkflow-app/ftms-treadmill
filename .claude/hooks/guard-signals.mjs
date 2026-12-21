@@ -2,16 +2,16 @@
 // PreToolUse hook for Bash. A local session runs with the maintainer's own GitHub login, so GitHub cannot tell an agent's
 // comment from the maintainer's. The PM does the GitHub work (process decision 0012), but what only a person can say goes
 // out only after the maintainer confirms it in the permission dialog:
-// - ask: a comment or review whose text is only `approved` or `/hardware-ok` (also from a body file, stdin or JSON),
+// - ask: a comment or review whose text is only `/hardware-ok` (also from a body file, stdin or JSON),
 //   publishing a release, and removing the label `needs-maintainer` or `hold`;
 // - ask: a push that is not `git push [-u] [-q] [--force-with-lease] origin <one branch>` (the allow list lets that one pass,
 //   nothing else; `--force-with-lease` and `-q` since 2026-12-09, the maintainer: the lease never overwrites work it has not seen, `-q` only
 //   changes the output; `HEAD` still asks, name the branch), and
 //   `gh workflow run` on another ref;
-// - not asked (principles 1, 5 and 6; the maintainer, 2026-11-25): `agent-ready`, closing an issue or a pull request,
-//   approving a review, and **any merge**. A pull request on the stop list (`needs-maintainer`, `hold`, belt code, the
-//   rules themselves) is merged by a session only when the maintainer said so in the session ("merge #N"): that word is the
-//   confirmation, and a dialog on top of it only costs time;
+// - not asked (principles 1, 5 and 6; the maintainer, 2026-11-25 and 2026-12-21): `agent-ready`, closing an issue or a pull
+//   request, approving a review, `approved` on a Feature issue, and **any merge**. `approved` is posted, and a pull request on
+//   the stop list (`needs-maintainer`, `hold`, the rules themselves) merged, only when the maintainer said so in the session
+//   ("merge #N"): that word is the confirmation, and a dialog on top of it only costs time;
 // - deny: all of the asks when permissions are bypassed, because then there is no dialog to answer.
 // It is one layer, not a proof: a script the agent writes and runs is not checked. The same file is in .claude/hooks/ of
 // meta, walkflow, ftms-treadmill and route-store; meta first, the others follow, then change them together.
@@ -20,7 +20,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const WRITE = /\bgh\s+(?:issue|pr)\s+(?:comment|create|edit|review|close|reopen)\b|\bgh\s+api\b|\bcurl\b/;
-const SIGNAL = /^(?:approved|\/hardware-ok)$/i;
+const SIGNAL = /^\/hardware-ok$/i;
 const FLAG = /^.*?(?:^|\s)(?:--body|--raw-field|--field|-b|-f|-F)(?:=|\s+)/;
 
 // A command that runs `rest`: at the start of a line, or after ; & | or $(, and after VAR=value prefixes. Not after a
@@ -36,7 +36,7 @@ const bareOf = command => command.replace(/"(?:[^"\\]|\\.)*"/g, q => (/\s/.test(
 
 // A line that is nothing but a signal, after a body flag, a key= and quotes are taken off.
 export const signalLine = line => {
-  const parts = /\b(?:echo|printf)\b/.test(line) ? line.split(/\|\||&&|[|;]/) : [line];
+  const parts = /\b(?:echo|printf)\b/.test(line) ? line.split(/\|\||&&|[|;]/) : line.split(/&&|;/);
   return parts.some(part => {
     let s = part.trim().replace(/^(?:echo|printf)(?:\s+-\w+)*\s+/, '').replace(FLAG, '');
     s = unquote(s).replace(/^[\w[\]]+=/, '');
@@ -44,7 +44,7 @@ export const signalLine = line => {
   });
 };
 
-const jsonSignal = text => /"body"\s*:\s*"\s*(?:approved|\/hardware-ok)\s*(?:\\n)?\s*"/i.test(text);
+const jsonSignal = text => /"body"\s*:\s*"\s*\/hardware-ok\s*(?:\\n)?\s*"/i.test(text);
 
 // Files the command sends as a body: --body-file f, -F f (gh issue/pr), --input f, key=@f.
 export const bodyFiles = command => {
@@ -76,8 +76,8 @@ const pushRisk = bare => [...bare.replace(/\d*>&\d+/g, '').matchAll(PUSH)].some(
 });
 
 const CONFIRM = {
-  signal: 'A comment that is only `approved` or `/hardware-ok` is the maintainer\'s signal (approval of a feature, or the '
-    + 'hardware check done): confirm only if you give it.',
+  signal: 'A comment that is only `/hardware-ok` is the maintainer\'s signal that the check on the treadmill is done: confirm '
+    + 'only if you give it.',
   label: 'Removing `needs-maintainer` or `hold` decides a stop-list item: confirm it.',
   push: 'Only a plain push of one branch to origin (also with --force-with-lease) goes without a question: this push names '
     + 'more, forces without a lease, deletes or reaches main. Name the branch (`git push -u origin <branch>`), not HEAD. '
