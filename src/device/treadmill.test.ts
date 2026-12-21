@@ -125,6 +125,181 @@ describe('connect() called twice (#27 C)', () => {
   });
 });
 
+describe('a connection that ends while it is being made', () => {
+  const adapterOf = (dev: FakeTreadmill, picker: Promise<void> = Promise.resolve()): BleAdapter =>
+    ({ kind: 'fake', availability: async () => ({ ok: true }), requestDevice: async () => { await picker; return dev; } });
+  const gate = () => { let open!: () => void; const passed = new Promise<void>(r => { open = r; }); return { passed, open }; };
+  const make = () => createTreadmill({ clock: { now: () => 0, wait: async () => {} } });
+  const failure = (p: Promise<unknown>) => p.then(() => 'connected', (e: unknown) => e);
+
+  it('disconnect() while the device connects: connect() rejects with not-connected and nothing stays connected', async () => {
+    const dev = new FakeTreadmill();
+    const { passed, open } = gate();
+    dev.connect = async () => { await passed; dev.connected = true; };
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(dev)));
+    await new Promise(r => setTimeout(r));
+    tm.disconnect();
+    open();
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+    expect(tm.state.connected).toBe(false);
+    expect(dev.connected).toBe(false);
+    expect(dev.writes).toEqual([]);
+  });
+
+  it('disconnect() that makes the device give up its connection attempt: the same code, not the error of the adapter', async () => {
+    const dev = new FakeTreadmill();
+    let abort!: (e: Error) => void;
+    dev.connect = () => new Promise((_, reject) => { abort = reject; });
+    dev.disconnect = () => abort(new Error('AbortError'));
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(dev)));
+    await new Promise(r => setTimeout(r));
+    tm.disconnect();
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+  });
+
+  it('disconnect() while the device is being chosen: it is not connected to afterwards', async () => {
+    const dev = new FakeTreadmill();
+    const connect = vi.spyOn(dev, 'connect');
+    const { passed, open } = gate();
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(dev, passed)));
+    tm.disconnect();
+    open();
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('after that, connect() works again', async () => {
+    const tm = make();
+    const { passed, open } = gate();
+    const first = failure(tm.connect(adapterOf(new FakeTreadmill(), passed)));
+    tm.disconnect();
+    open();
+    await first;
+    await tm.connect(adapterOf(new FakeTreadmill()));
+    expect(tm.state.connected).toBe(true);
+  });
+
+  it('a connection lost while the treadmill is read is not-connected, not superseded: nothing took over', async () => {
+    const dev = new FakeTreadmill();
+    const read = dev.read.bind(dev);
+    dev.read = (s, c) => { if (c === 0x2acc) dev.disconnect(); return read(s, c); };
+    const tm = make();
+    expect(await failure(tm.connect(adapterOf(dev)))).toMatchObject({ code: 'not-connected' });
+    expect(tm.state.connected).toBe(false);
+  });
+
+  it('a connection lost while the Control Point is subscribed is not-connected too, not the error of the adapter', async () => {
+    const dev = new FakeTreadmill();
+    dev.subscribe = async () => { dev.disconnect(); throw new Error('NetworkError'); };
+    const tm = make();
+    let gone = 0;
+    tm.on('disconnected', () => { gone++; });
+    expect(await failure(tm.connect(adapterOf(dev)))).toMatchObject({ code: 'not-connected' });
+    expect(gone).toBe(1);
+  });
+
+  it('a connection lost while control is asked for, the last step, is not-connected too', async () => {
+    const dev = new FakeTreadmill();
+    dev.writeImpl = async () => { dev.disconnect(); throw new Error('NetworkError'); };
+    const tm = make();
+    expect(await failure(tm.connect(adapterOf(dev)))).toMatchObject({ code: 'not-connected' });
+    expect(tm.state.connected).toBe(false);
+  });
+
+  it('a request for control that fails on a connection that stands does not fail connect()', async () => {
+    const dev = new FakeTreadmill();
+    dev.writeImpl = async () => { throw new Error('busy'); };
+    const tm = make();
+    expect(await failure(tm.connect(adapterOf(dev)))).toBe('connected');
+    expect(tm.state.connected).toBe(true);
+  });
+
+  it('a device without FTMS that stays connected still gives the error of the adapter', async () => {
+    const dev = new FakeTreadmill();
+    dev.subscribe = async () => { throw new Error('no such service'); };
+    expect(await failure(make().connect(adapterOf(dev)))).toEqual(new Error('no such service'));
+    expect(dev.connected).toBe(false);
+  });
+
+  it('disconnect() while the device is being chosen, and then the picker is closed: not-connected', async () => {
+    let close!: (e: Error) => void;
+    const picker = new Promise<void>((_, reject) => { close = reject; });
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(new FakeTreadmill(), picker)));
+    tm.disconnect();
+    close(new Error('NotFoundError'));
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+  });
+
+  it('a second connect() while the first is still being made does not take the warning of a failed Stop away', async () => {
+    const dev = new FakeTreadmill();
+    const { passed, open } = gate();
+    const read = dev.read.bind(dev);
+    dev.read = async (s, c) => { await passed; return read(s, c); };
+    const tm = make();
+    const first = failure(tm.connect(adapterOf(dev)));
+    await new Promise(r => setTimeout(r));
+    dev.speed(4);
+    dev.writeImpl = async () => { throw new Error('radio'); };
+    await tm.stop();
+    expect(await failure(tm.connect(adapterOf(dev, Promise.reject(new Error('picker closed')))))).toEqual(new Error('picker closed'));
+    expect(tm.state.stopFailed).toBe(true);
+    open();
+    await first;
+  });
+
+  it('a Stop that failed before the connection was ready still warns afterwards', async () => {
+    const dev = new FakeTreadmill();
+    const { passed, open } = gate();
+    const read = dev.read.bind(dev);
+    dev.read = async (s, c) => { await passed; return read(s, c); };
+    const tm = make();
+    const connecting = tm.connect(adapterOf(dev));
+    await new Promise(r => setTimeout(r));
+    dev.speed(4);
+    dev.writeImpl = async () => { throw new Error('radio'); };
+    expect(await tm.stop()).toBe(false);
+    open();
+    await connecting;
+    expect(tm.state.stopFailed).toBe(true);
+    dev.writeImpl = async () => {};
+    await tm.stop();
+    expect(tm.state.stopFailed).toBe(false);
+  });
+});
+
+describe('a listener that fails is reported, never thrown (an uncaught error would end a Node process while the belt runs)', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it.each([
+    ['throws', () => { throw new Error('display broke'); }],
+    ['rejects', async () => { await Promise.resolve(); throw new Error('display broke'); }],
+  ])('one that %s: the console gets the error where there is no reportError (Node)', async (_how, listener) => {
+    vi.stubGlobal('reportError', undefined);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { tm, dev } = await rig();
+    tm.on('data', listener);
+    dev.speed(2);
+    await new Promise(r => setTimeout(r));
+    expect(log).toHaveBeenCalledExactlyOnceWith(new Error('display broke'));
+    expect(await tm.stop()).toBe(true);
+    expect(dev.writes).toEqual(['08 01']);
+  });
+
+  it('in a browser it is an uncaught error of the page, as before (reportError)', async () => {
+    const report = vi.fn();
+    vi.stubGlobal('reportError', report);
+    const { tm, dev } = await rig();
+    tm.on('data', () => { throw new Error('display broke'); });
+    dev.speed(2);
+    await new Promise(r => setTimeout(r));
+    expect(report).toHaveBeenCalledExactlyOnceWith(new Error('display broke'));
+  });
+});
+
 describe('the speed limit (promise 1)', () => {
   it('never commands above the limit', async () => {
     const { tm, dev } = await rig({ speedLimit: 4 });

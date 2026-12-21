@@ -128,10 +128,10 @@ export interface Treadmill {
   /**
    * Asks the adapter for a device (Web Bluetooth: the browser's picker, so call it from a click), connects, reads what the
    * treadmill can do and asks for control. Again while connected: the same result.
-   * @throws the adapter's error when no device was chosen or it has no FTMS service; a TreadmillError `superseded` when a newer connect() took over meanwhile
+   * @throws the adapter's error when no device was chosen or it has no FTMS service; a TreadmillError `superseded` when a newer connect() took over meanwhile, `not-connected` when disconnect() was called or the connection was lost before it was ready
    */
   connect(adapter: BleAdapter): Promise<ConnectResult>;
-  /** Ends the connection; disconnected follows. Does not stop the belt: stop first if it may be running. */
+  /** Ends the connection; disconnected follows. While connect() is still under way it gives that up (connect() rejects). Does not stop the belt: stop first if it may be running. */
   disconnect(): void;
   /**
    * Asks for control, sets the lowest speed, sends Start, then ramps up to the last speed asked for. No Start is sent if the
@@ -179,7 +179,7 @@ export interface Treadmill {
   /** A fresh snapshot each time it is read: read it when you draw. */
   readonly state: TreadmillState;
   /**
-   * Listens to an event. A listener that throws is reported a moment later and never gets in the way of a Stop.
+   * Listens to an event. A listener that throws (or rejects) is reported a moment later and never gets in the way of a Stop.
    * @returns the function that removes the listener
    */
   on<E extends keyof TreadmillEventMap>(event: E, listener: (payload: TreadmillEventMap[E]) => void): () => void;
@@ -199,6 +199,19 @@ const realClock: Clock = {
   now: () => performance.now(),
   wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
 };
+
+/**
+ * A listener that failed, a moment later. In a browser it is an uncaught error of the page (reportError). Node has no
+ * reportError and would end the process on an uncaught error, with the belt running: there it goes to the console.
+ */
+function reportListenerError(e: unknown) {
+  queueMicrotask(() => {
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- missing at runtime in Node
+    if (typeof reportError === 'function') reportError(e);
+    // oxlint-disable-next-line no-console -- the only place left to report it in Node
+    else console.error(e);
+  });
+}
 
 /** Makes a treadmill. It is not connected yet: give it an adapter with connect. Keeps its limits across connections. */
 export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
@@ -233,7 +246,10 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
   /** A listener is the app's display: whatever it does, it never gets in the way of the control path */
   function emit<E extends keyof TreadmillEventMap>(event: E, payload: TreadmillEventMap[E]) {
     for (const cb of listeners.get(event) ?? []) {
-      try { (cb as Listener<E>)(payload); } catch (e) { queueMicrotask(() => { throw e; }); }
+      try {
+        const result: unknown = (cb as Listener<E>)(payload);
+        if (result instanceof Promise) result.catch(reportListenerError); // an async listener
+      } catch (e) { reportListenerError(e); }
     }
   }
 
@@ -405,6 +421,8 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
       controlResponse: r => { if (current()) reports.controlResponse(r); },
       disconnected: () => { if (current()) onDisconnected(); },
     });
+    // Not once the connection is ready, and not while another one is still being made: a Stop may have failed on it
+    if (!session.connected()) stopFailed = false;
     session.begin(client);
     deviceRange = { ...DEFAULT_DEVICE_RANGE };
     info = null;
@@ -426,9 +444,9 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
     applyRange();
     tracker.setConnected(true);
     newRun();
-    stopFailed = false;
     emit('phase', tracker.phase(now()));
     await client.send(cmdRequestControl());
+    if (!client.connected) throw new TreadmillError('not-connected');
     return result;
   }
 

@@ -99,7 +99,8 @@ a `TreadmillError` with the code `superseded` if it would have succeeded (ignore
 and touches nothing of the session.
 
 Throws if there is no device (the person closed the picker) or the device has no FTMS service; the error is the adapter's
-own (with Web Bluetooth a `DOMException`, e.g. `NotFoundError` when the picker was closed).
+own (with Web Bluetooth a `DOMException`, e.g. `NotFoundError` when the picker was closed). If `disconnect()` is called or the
+connection is lost before it is ready, it rejects with a `TreadmillError` with the code `not-connected`.
 
 ```ts
 import { createTreadmill } from 'ftms-treadmill';
@@ -131,7 +132,9 @@ document.querySelector('#connect')!.addEventListener('click', async () => {
 
 `disconnect(): void`
 
-Ends the connection. The `disconnected` event follows. **It does not stop the belt**: stop first if it may be running.
+Ends the connection. The `disconnected` event follows. While `connect()` is still under way (also while the device is being
+chosen), it gives that up: `connect()` rejects with `not-connected` once the attempt or the picker has ended, and
+`disconnected` comes only if there was a connection. **It does not stop the belt**: stop first if it may be running.
 
 ```ts
 if (tm.state.maybeRunning) await tm.stop();
@@ -440,8 +443,9 @@ tm.on('phase', p => { document.querySelector('#banner')!.textContent = banner[p]
 
 `on<E extends keyof TreadmillEventMap>(event: E, listener: (payload: TreadmillEventMap[E]) => void): () => void`
 
-Adds a listener and returns the function that removes it. A listener that throws is reported a moment later (as an
-uncaught error) but never gets in the way: a Stop goes out whatever your display does.
+Adds a listener and returns the function that removes it. A listener that throws, or an async one that rejects, is reported a
+moment later (in a browser as an uncaught error of the page, through `reportError`; in Node with `console.error`, because an
+uncaught error would end the process while the belt runs) but never gets in the way: a Stop goes out whatever your display does.
 
 ```ts
 const off = tm.on('data', d => console.log(d.speed));
@@ -589,7 +593,7 @@ notice's `error`, or when your own [adapter](#your-own-adapter) throws it.
 ### `TreadmillErrorCode`
 
 `'no-gatt' | 'not-connected' | 'write-timeout' | 'superseded'` (`write-timeout`: a write got no answer within
-`WRITE_TIMEOUT_MS`; `superseded`: the only one `connect()` itself rejects with, see [`tm.connect`](#tmconnectadapter)).
+`WRITE_TIMEOUT_MS`; `connect()` itself rejects with `superseded` or `not-connected`, see [`tm.connect`](#tmconnectadapter)).
 
 ```ts
 import { TreadmillError } from 'ftms-treadmill';
@@ -730,7 +734,7 @@ and pass your adapter to `connect`. Services and characteristics are 16-bit UUID
 | Member | |
 | --- | --- |
 | `name`, `connected` | |
-| `connect(): Promise<void>`, `disconnect(): void` | |
+| `connect(): Promise<void>`, `disconnect(): void` | `disconnect()` can be called while `connect()` is still pending: give the attempt up if you can (`connect()` rejects); if not, the library lets the device go once it is connected |
 | `onDisconnected(cb)` | call `cb` exactly once per connection, also after `disconnect()` |
 | `read(service, characteristic): Promise<DataView>` | |
 | `subscribe(service, characteristic, cb): Promise<void>` | register `cb` **before** enabling notifications |
