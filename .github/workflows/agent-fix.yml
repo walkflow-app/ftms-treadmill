@@ -88,7 +88,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat
           # Ubuntu 24.04 restricts unprivileged user namespaces; the same step as in the action
           if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-      - uses: anthropics/claude-code-action@12043dd146b4203c64397708bacc201910da95c8 # v1.0.276
+      - uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         env:
           # Strips the Claude token and other credentials from the environment of what the agent starts (tests, npm); GH_TOKEN stays
           CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: 1
