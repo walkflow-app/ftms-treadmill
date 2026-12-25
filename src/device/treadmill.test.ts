@@ -58,6 +58,10 @@ async function rig(opts: TreadmillOptions = {}) {
   dev.writes = [];
   return { tm, dev, adapter, notices, info };
 }
+/** The Set Speed commands the treadmill got */
+const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
+/** Time passes for the clock of the library and for its timers (needs fake timers) */
+const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
 
 describe('connecting', () => {
   it('reads the treadmill, asks for control and takes over its speed range', async () => {
@@ -122,6 +126,181 @@ describe('connect() called twice (#27 C)', () => {
     expect(tm.state.connected).toBe(true);
     expect(tm.state.deviceRange).toEqual({ min: 1, max: 8 });
     expect(slowDev.connected).toBe(false);
+  });
+});
+
+describe('a connection that ends while it is being made', () => {
+  const adapterOf = (dev: FakeTreadmill, picker: Promise<void> = Promise.resolve()): BleAdapter =>
+    ({ kind: 'fake', availability: async () => ({ ok: true }), requestDevice: async () => { await picker; return dev; } });
+  const gate = () => { let open!: () => void; const passed = new Promise<void>(r => { open = r; }); return { passed, open }; };
+  const make = () => createTreadmill({ clock: { now: () => 0, wait: async () => {} } });
+  const failure = (p: Promise<unknown>) => p.then(() => 'connected', (e: unknown) => e);
+
+  it('disconnect() while the device connects: connect() rejects with not-connected and nothing stays connected', async () => {
+    const dev = new FakeTreadmill();
+    const { passed, open } = gate();
+    dev.connect = async () => { await passed; dev.connected = true; };
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(dev)));
+    await new Promise(r => setTimeout(r));
+    tm.disconnect();
+    open();
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+    expect(tm.state.connected).toBe(false);
+    expect(dev.connected).toBe(false);
+    expect(dev.writes).toEqual([]);
+  });
+
+  it('disconnect() that makes the device give up its connection attempt: the same code, not the error of the adapter', async () => {
+    const dev = new FakeTreadmill();
+    let abort!: (e: Error) => void;
+    dev.connect = () => new Promise((_, reject) => { abort = reject; });
+    dev.disconnect = () => abort(new Error('AbortError'));
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(dev)));
+    await new Promise(r => setTimeout(r));
+    tm.disconnect();
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+  });
+
+  it('disconnect() while the device is being chosen: it is not connected to afterwards', async () => {
+    const dev = new FakeTreadmill();
+    const connect = vi.spyOn(dev, 'connect');
+    const { passed, open } = gate();
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(dev, passed)));
+    tm.disconnect();
+    open();
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('after that, connect() works again', async () => {
+    const tm = make();
+    const { passed, open } = gate();
+    const first = failure(tm.connect(adapterOf(new FakeTreadmill(), passed)));
+    tm.disconnect();
+    open();
+    await first;
+    await tm.connect(adapterOf(new FakeTreadmill()));
+    expect(tm.state.connected).toBe(true);
+  });
+
+  it('a connection lost while the treadmill is read is not-connected, not superseded: nothing took over', async () => {
+    const dev = new FakeTreadmill();
+    const read = dev.read.bind(dev);
+    dev.read = (s, c) => { if (c === 0x2acc) dev.disconnect(); return read(s, c); };
+    const tm = make();
+    expect(await failure(tm.connect(adapterOf(dev)))).toMatchObject({ code: 'not-connected' });
+    expect(tm.state.connected).toBe(false);
+  });
+
+  it('a connection lost while the Control Point is subscribed is not-connected too, not the error of the adapter', async () => {
+    const dev = new FakeTreadmill();
+    dev.subscribe = async () => { dev.disconnect(); throw new Error('NetworkError'); };
+    const tm = make();
+    let gone = 0;
+    tm.on('disconnected', () => { gone++; });
+    expect(await failure(tm.connect(adapterOf(dev)))).toMatchObject({ code: 'not-connected' });
+    expect(gone).toBe(1);
+  });
+
+  it('a connection lost while control is asked for, the last step, is not-connected too', async () => {
+    const dev = new FakeTreadmill();
+    dev.writeImpl = async () => { dev.disconnect(); throw new Error('NetworkError'); };
+    const tm = make();
+    expect(await failure(tm.connect(adapterOf(dev)))).toMatchObject({ code: 'not-connected' });
+    expect(tm.state.connected).toBe(false);
+  });
+
+  it('a request for control that fails on a connection that stands does not fail connect()', async () => {
+    const dev = new FakeTreadmill();
+    dev.writeImpl = async () => { throw new Error('busy'); };
+    const tm = make();
+    expect(await failure(tm.connect(adapterOf(dev)))).toBe('connected');
+    expect(tm.state.connected).toBe(true);
+  });
+
+  it('a device without FTMS that stays connected still gives the error of the adapter', async () => {
+    const dev = new FakeTreadmill();
+    dev.subscribe = async () => { throw new Error('no such service'); };
+    expect(await failure(make().connect(adapterOf(dev)))).toEqual(new Error('no such service'));
+    expect(dev.connected).toBe(false);
+  });
+
+  it('disconnect() while the device is being chosen, and then the picker is closed: not-connected', async () => {
+    let close!: (e: Error) => void;
+    const picker = new Promise<void>((_, reject) => { close = reject; });
+    const tm = make();
+    const connecting = failure(tm.connect(adapterOf(new FakeTreadmill(), picker)));
+    tm.disconnect();
+    close(new Error('NotFoundError'));
+    expect(await connecting).toMatchObject({ code: 'not-connected' });
+  });
+
+  it('a second connect() while the first is still being made does not take the warning of a failed Stop away', async () => {
+    const dev = new FakeTreadmill();
+    const { passed, open } = gate();
+    const read = dev.read.bind(dev);
+    dev.read = async (s, c) => { await passed; return read(s, c); };
+    const tm = make();
+    const first = failure(tm.connect(adapterOf(dev)));
+    await new Promise(r => setTimeout(r));
+    dev.speed(4);
+    dev.writeImpl = async () => { throw new Error('radio'); };
+    await tm.stop();
+    expect(await failure(tm.connect(adapterOf(dev, Promise.reject(new Error('picker closed')))))).toEqual(new Error('picker closed'));
+    expect(tm.state.stopFailed).toBe(true);
+    open();
+    await first;
+  });
+
+  it('a Stop that failed before the connection was ready still warns afterwards', async () => {
+    const dev = new FakeTreadmill();
+    const { passed, open } = gate();
+    const read = dev.read.bind(dev);
+    dev.read = async (s, c) => { await passed; return read(s, c); };
+    const tm = make();
+    const connecting = tm.connect(adapterOf(dev));
+    await new Promise(r => setTimeout(r));
+    dev.speed(4);
+    dev.writeImpl = async () => { throw new Error('radio'); };
+    expect(await tm.stop()).toBe(false);
+    open();
+    await connecting;
+    expect(tm.state.stopFailed).toBe(true);
+    dev.writeImpl = async () => {};
+    await tm.stop();
+    expect(tm.state.stopFailed).toBe(false);
+  });
+});
+
+describe('a listener that fails is reported, never thrown (an uncaught error would end a Node process while the belt runs)', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  it.each([
+    ['throws', () => { throw new Error('display broke'); }],
+    ['rejects', async () => { await Promise.resolve(); throw new Error('display broke'); }],
+  ])('one that %s: the console gets the error where there is no reportError (Node)', async (_how, listener) => {
+    vi.stubGlobal('reportError', undefined);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { tm, dev } = await rig();
+    tm.on('data', listener);
+    dev.speed(2);
+    await new Promise(r => setTimeout(r));
+    expect(log).toHaveBeenCalledExactlyOnceWith(new Error('display broke'));
+    expect(await tm.stop()).toBe(true);
+    expect(dev.writes).toEqual(['08 01']);
+  });
+
+  it('in a browser it is an uncaught error of the page, as before (reportError)', async () => {
+    const report = vi.fn();
+    vi.stubGlobal('reportError', report);
+    const { tm, dev } = await rig();
+    tm.on('data', () => { throw new Error('display broke'); });
+    dev.speed(2);
+    await new Promise(r => setTimeout(r));
+    expect(report).toHaveBeenCalledExactlyOnceWith(new Error('display broke'));
   });
 });
 
@@ -769,7 +948,6 @@ describe('raw commands (experiment console)', () => {
 
 describe('nothing is set while the belt coasts down after a stop (#25)', () => {
   const flush = () => new Promise(r => setTimeout(r, 5));
-  const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
 
   async function coasting(how: 'stop' | 'pause' | 'machine-stopped' | 'safety-key' | 'raw-stop') {
     const r = await rig();
@@ -1014,10 +1192,6 @@ describe('nothing is set while the belt coasts down after a stop (#25)', () => {
 });
 
 describe('a stop at the treadmill is learned from Training Status 0f, before its Machine Status (#39)', () => {
-  const setSpeeds = (dev: FakeTreadmill) => dev.writes.filter(w => w.startsWith('02'));
-  /** Time passes for the clock of the library and for its timers */
-  const tick = async (ms: number) => { clock += ms; await vi.advanceTimersByTimeAsync(ms); };
-
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
@@ -1341,5 +1515,302 @@ describe('a stop at the treadmill is learned from Training Status 0f, before its
     let kmh = 4;
     for (let i = 0; i < 12; i++) { kmh = Math.max(1, kmh - 0.1); dev.speed(kmh); await tick(1500); }
     expect(setSpeeds(dev)).toEqual([]);
+  });
+});
+
+describe('a raw Set Speed keeps the step and the interval of the ramp (promise 2)', () => {
+  const RAW_3_5 = [0x02, 0x5e, 0x01];
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** A belt that runs at 3.0, the speed sent last, for a while */
+  async function running() {
+    const r = await rig({ speedLimit: 6 });
+    r.dev.speed(3);
+    r.tm.setSpeed(3);
+    await tick(0);
+    await tick(10_000);
+    r.dev.speed(3);
+    expect(setSpeeds(r.dev)).toEqual(['02 2c 01']);
+    r.dev.writes = [];
+    return r;
+  }
+
+  it('one whose write failed is forgotten: the next step starts from the speed the belt got (3.0 → 3.5, not 4.0)', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = async () => { throw new Error('radio'); };
+    expect(await tm.sendRaw(RAW_3_5)).toEqual({ action: 'sent', ok: false });
+    dev.writeImpl = async () => {};
+    expect(tm.state.lastCommand?.kmh).toBe(3);
+    tm.setSpeed(5);
+    await tick(1600);
+    expect(setSpeeds(dev)[0]).toBe('02 5e 01');
+  });
+
+  it('the interval counts from when it was written: a slow write does not bring the next step along with it', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = data => (data[1] === 0x5e ? new Promise(r => setTimeout(r, 3000)) : Promise.resolve());
+    const raw = tm.sendRaw(RAW_3_5);
+    tm.setSpeed(5);
+    await tick(3000);
+    expect(await raw).toEqual({ action: 'sent', ok: true });
+    await tick(1400);
+    expect(setSpeeds(dev)).toEqual(['02 5e 01']);
+    await tick(200);
+    expect(setSpeeds(dev)).toEqual(['02 5e 01', '02 90 01']); // 4.0
+  });
+
+  it('a second one while the first is still being written is too soon, however long that takes', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = () => new Promise(r => setTimeout(r, 3000));
+    const first = tm.sendRaw(RAW_3_5);
+    await tick(2000);
+    expect(await tm.sendRaw([0x02, 0x90, 0x01])).toMatchObject({ action: 'blocked', reason: { code: 'console-too-soon' } });
+    await tick(1000);
+    expect(await first).toEqual({ action: 'sent', ok: true });
+  });
+
+  it('one that waits in the queue is withdrawn when the limit is lowered below it (promise 1)', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = data => (data[0] === 0x03 ? new Promise(r => setTimeout(r, 1000)) : Promise.resolve());
+    const incline = tm.setIncline(2);
+    const raw = tm.sendRaw(RAW_3_5);
+    tm.setLimits({ speedLimit: 3.2 });
+    await tick(1000);
+    expect(await incline).toBe(true);
+    expect(await raw).toEqual({ action: 'sent', ok: false });
+    await tick(5000);
+    expect(setSpeeds(dev)).toEqual([]); // nor the limit 3.2: the belt runs at 3.0, nobody asked for more
+  });
+
+  it('one that fails while the limit is lowered below it does not make the limit the target either', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = data => (data[1] === 0x5e ? new Promise((_, reject) => setTimeout(() => reject(new Error('radio')), 1000)) : Promise.resolve());
+    const raw = tm.sendRaw(RAW_3_5);
+    await tick(0);
+    tm.setLimits({ speedLimit: 3.2 });
+    await tick(1000);
+    expect(await raw).toEqual({ action: 'sent', ok: false });
+    await tick(5000);
+    expect(setSpeeds(dev)).toEqual([]);
+    expect(tm.state.target).toBe(null);
+  });
+
+  it('one that was written while the limit was lowered below it: the limit follows after the interval', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = data => (data[1] === 0x5e ? new Promise(r => setTimeout(r, 1000)) : Promise.resolve());
+    const raw = tm.sendRaw(RAW_3_5);
+    await tick(0);
+    tm.setLimits({ speedLimit: 3.2 });
+    await tick(1000);
+    expect(await raw).toEqual({ action: 'sent', ok: true });
+    await tick(1600);
+    expect(setSpeeds(dev)).toEqual(['02 5e 01', '02 40 01']);
+  });
+
+  it('one while a step of the ramp is still being written is too soon', async () => {
+    const { tm, dev } = await running();
+    dev.writeImpl = () => new Promise(r => setTimeout(r, 3000));
+    tm.setSpeed(3.5);
+    await tick(2000);
+    expect(await tm.sendRaw([0x02, 0x90, 0x01])).toMatchObject({ action: 'blocked', reason: { code: 'console-too-soon' } });
+  });
+});
+
+describe('a raw Set Speed that waits in the queue', () => {
+  it('is withdrawn when the treadmill reports a stop, like a step of the ramp (promise 7)', async () => {
+    const { tm, dev } = await rig();
+    let free!: () => void;
+    dev.writeImpl = data => (data[0] === 0x03 ? new Promise(r => { free = r; }) : Promise.resolve());
+    const incline = tm.setIncline(2);
+    const raw = tm.sendRaw([0x02, 0x96, 0x00]);
+    dev.machineStatus(0x02, 0x01);
+    free();
+    expect(await incline).toBe(true);
+    expect(await raw).toEqual({ action: 'sent', ok: false });
+    expect(dev.writes).toEqual(['03 14 00']);
+  });
+});
+
+describe('a raw Start is a start under way', () => {
+  it('the belt counts as starting and Start is locked during the countdown', async () => {
+    const { tm, dev } = await rig();
+    dev.speed(0);
+    await tm.sendRaw([0x07], { confirmed: true });
+    expect(tm.state.belt).toBe('starting');
+    expect(tm.state.controls.start).toBe(false);
+  });
+
+  it('one that did not go out is none', async () => {
+    const { tm, dev } = await rig();
+    dev.speed(0);
+    dev.writeImpl = async () => { throw new Error('radio'); };
+    expect(await tm.sendRaw([0x07], { confirmed: true })).toEqual({ action: 'sent', ok: false });
+    expect(tm.state.belt).toBe('standing');
+    expect(tm.state.controls.start).toBe(true);
+  });
+});
+
+describe('a limit lowered while the belt coasts down asks for no speed', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  /** Stopped from 5.0, still reported at 4.8 */
+  async function stopped() {
+    const r = await rig({ speedLimit: 6 });
+    r.dev.speed(5);
+    r.tm.setSpeed(5);
+    await tick(10_000);
+    await r.tm.stop();
+    r.dev.speed(4.8);
+    r.dev.writes = [];
+    return r;
+  }
+  const report = async (dev: FakeTreadmill, speeds: number[]) => { for (const kmh of speeds) { dev.speed(kmh); await tick(1000); } };
+
+  it('a belt started on the treadmill afterwards is not ramped up to the limit', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 4 });
+    expect(tm.state.target).toBe(null);
+    await report(dev, [4, 3, 2, 1, 0, 0, 0]);
+    dev.machineStatus(0x04);
+    await report(dev, [1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(setSpeeds(dev)).toEqual([]);
+  });
+
+  it('a slower speed that is held stays the target', async () => {
+    const { tm, dev } = await stopped();
+    tm.setSpeed(2);
+    dev.speed(4.8);
+    tm.setLimits({ speedLimit: 4 });
+    expect(tm.state.target).toBe(2);
+  });
+
+  it('a belt that runs up again above the limit still gets the limit, in one command', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 3 });
+    await report(dev, [3.5, 4, 4.5]);
+    expect(setSpeeds(dev)).toEqual([]);
+    await report(dev, [5]);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']);
+  });
+
+  it('a belt that runs up again from below the limit gets it once two readings show it above', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 3 });
+    await report(dev, [1, 1.5, 2, 2.5, 5, 2.5, 3]); // the wait ends at the first 2.5; one 5 alone shows nothing
+    expect(setSpeeds(dev)).toEqual([]);
+    await report(dev, [3.5, 4, 4.5, 5, 5]);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']);
+  });
+
+  it('another setting changed before the belt is above the limit does not make it forgotten', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 3 });
+    await report(dev, [1, 1.5, 2, 2.5]);
+    tm.setLimits({ maxStep: 0.5 });
+    await report(dev, [3, 3.5, 4, 4.5, 5]);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']);
+  });
+
+  it('a belt that came to a stand again after it ran below the limit is done with it', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 4 });
+    await report(dev, [1, 1.5, 2, 2.5, 2, 1, 0, 0, 0, 5, 5, 5]);
+    expect(setSpeeds(dev)).toEqual([]);
+  });
+
+  it('a Start that went out is done with it: a new run', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 4 });
+    dev.speed(0.2);
+    await tm.sendRaw([0x07], { confirmed: true });
+    dev.writes = [];
+    await report(dev, [1, 5, 5, 5]); // made faster on the treadmill, not lowered since
+    expect(setSpeeds(dev)).toEqual([]);
+  });
+
+  it('the treadmill reporting the stop later does not make the limit forgotten', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 3 });
+    dev.machineStatus(0x02, 0x01);
+    await report(dev, [3.5, 4, 4.5, 5]);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']);
+  });
+
+  it('nor does it matter whether the belt was reported since the stop when the limit was lowered', async () => {
+    const { tm, dev } = await rig({ speedLimit: 6 });
+    dev.speed(5);
+    tm.setSpeed(5);
+    await tick(10_000);
+    await tm.stop();
+    dev.writes = [];
+    tm.setLimits({ speedLimit: 3 });
+    await report(dev, [3.5, 4, 4.5, 5]);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']);
+  });
+
+  it('a limit that was not lowered in the wait is not sent to a belt that runs again above it', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 4 });
+    await report(dev, [4, 2, 0, 0, 0]); // it stood: the lowered limit is done with
+    await tm.stop();
+    dev.writes = [];
+    await report(dev, [3.5, 4, 4.5, 5, 5, 5]);
+    expect(setSpeeds(dev)).toEqual([]);
+  });
+
+  it('a slower speed held meanwhile is where such a belt goes, not the limit', async () => {
+    const { tm, dev } = await stopped();
+    tm.setSpeed(2);
+    tm.setLimits({ speedLimit: 3 });
+    await report(dev, [3.5, 4, 4.5, 5]);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']); // the limit first, in one command
+    expect(tm.state.target).toBe(2);
+  });
+
+  it('one that runs up again below the limit gets nothing', async () => {
+    const { tm, dev } = await stopped();
+    tm.setLimits({ speedLimit: 4 });
+    await report(dev, [1, 1.5, 2, 2.5, 2.5, 2.5]);
+    expect(setSpeeds(dev)).toEqual([]);
+  });
+
+  it('a wait that only a wrong hint (0f) started: the lowered limit goes out when it ends (HINT_WINDOW_MS)', async () => {
+    const { tm, dev } = await rig({ speedLimit: 6 });
+    dev.speed(5);
+    tm.setSpeed(5);
+    await tick(10_000);
+    dev.writes = [];
+    dev.trainingStatus(0x0f);
+    dev.speed(5);
+    tm.setLimits({ speedLimit: 3 });
+    await report(dev, [5, 5, 5, 5, 5, 5, 5, 5, 5]);
+    expect(setSpeeds(dev)).toEqual([]);
+    dev.speed(5);
+    await tick(1000);
+    expect(setSpeeds(dev)).toEqual(['02 2c 01']);
+  });
+});
+
+describe('a limit lowered while the belt ramps down', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('goes out in one command, and the slower speed asked for stays the target', async () => {
+    const { tm, dev } = await rig({ speedLimit: 6 });
+    dev.speed(5);
+    tm.setSpeed(5);
+    await tick(0);
+    await tick(10_000);
+    dev.speed(5);
+    dev.writes = [];
+    tm.setSpeed(2);
+    await tick(0);
+    tm.setLimits({ speedLimit: 3 });
+    expect(tm.state.target).toBe(2);
+    for (let i = 0; i < 6; i++) await tick(1500);
+    expect(dev.writes).toEqual(['02 c2 01', '02 2c 01', '02 fa 00', '02 c8 00']); // 4.5, then 3.0 (the limit), 2.5, 2.0
   });
 });

@@ -144,6 +144,10 @@ function withTimeout(write: Promise<void>): Promise<void> {
 
 export class TreadmillClient {
   private device: BleDevice | null = null;
+  /** The device while it is being connected to, so that disconnect() reaches it */
+  private connecting: BleDevice | null = null;
+  /** disconnect() was called: a connection still being made is given up */
+  private givenUp = false;
   private readonly queue = new SerialQueue();
 
   constructor(private readonly adapter: BleAdapter, private readonly ev: TreadmillEvents) {}
@@ -151,18 +155,29 @@ export class TreadmillClient {
   get adapterKind() { return this.adapter.kind; }
   get connected() { return !!this.device?.connected; }
 
-  /** Same sequence as the prototype, including the order of GATT accesses. */
+  /**
+   * Same sequence as the prototype, including the order of GATT accesses. Once per client.
+   * @throws the adapter's error, or a TreadmillError `not-connected` if disconnect() was called or the connection was lost meanwhile
+   */
   async connect(): Promise<ConnectResult> {
     const { ev } = this;
-    const device = await this.adapter.requestDevice([FTMS_SERVICE, HR_SERVICE, DEVINFO_SERVICE]);
+    const device = await this.adapter.requestDevice([FTMS_SERVICE, HR_SERVICE, DEVINFO_SERVICE])
+      .catch((e: unknown) => { throw this.givenUp ? new TreadmillError('not-connected') : e; });
+    if (this.givenUp) throw new TreadmillError('not-connected');
     ev.notice({ code: 'device', name: device.name });
     device.onDisconnected(() => {
       if (this.device === device) this.device = null;
       ev.disconnected();
     });
+    /** The connection stood: an error after that, with the connection gone, is its loss */
+    let linked = false;
     try {
+      this.connecting = device;
       await device.connect();
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- disconnect() changes it while the device connects
+      if (this.givenUp) throw new TreadmillError('not-connected');
       this.device = device;
+      linked = true;
 
       await device.subscribe(FTMS_SERVICE, CH.control, dv => {
         const r = parseControlPointResponse(dv);
@@ -212,15 +227,23 @@ export class TreadmillClient {
         ev.notice({ code: 'heart-rate', available: true });
       } catch { ev.notice({ code: 'heart-rate', available: false }); }
 
+      // What cannot be read is optional, so a connection lost meanwhile has thrown nothing yet
+      if (!device.connected) throw new TreadmillError('not-connected');
       return result;
     } catch (e) {
+      const lost = linked && !device.connected;
       try { device.disconnect(); } catch { /* ignore */ }
-      throw e;
+      // oxlint-disable-next-line typescript/no-unnecessary-condition -- disconnect() changes it while the device connects
+      throw this.givenUp || lost ? new TreadmillError('not-connected') : e;
+    } finally {
+      this.connecting = null;
     }
   }
 
+  /** Ends the connection, or gives up one that is still being made */
   disconnect() {
-    this.device?.disconnect();
+    this.givenUp = true;
+    (this.device ?? this.connecting)?.disconnect();
   }
 
   /**

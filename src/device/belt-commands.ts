@@ -4,6 +4,7 @@
 // they end a start that is still being sent, and they are sent again if the treadmill did not take them.
 
 import { cmdPause, cmdRequestControl, cmdStart, cmdStop } from '../protocol/ftms.ts';
+import { RESULT } from '../protocol/codes.ts';
 import type { Notice } from '../protocol/notice.ts';
 import type { BeltPhaseTracker } from '../safety/belt-phase.ts';
 import { beltMeasuredMoving, type SpeedGovernor, type StandstillDetector } from '../safety/safety.ts';
@@ -13,8 +14,6 @@ import type { BeltState } from './belt-state.ts';
 export const STOP_ATTEMPTS = 3;
 /** The wait before it is sent again */
 export const STOP_RETRY_MS = 300;
-/** Control Point result code "Success" */
-const RESULT_OK = 1;
 
 export interface BeltHost {
   session: BeltState;
@@ -101,6 +100,28 @@ export function setupBelt(host: BeltHost) {
     return sendStop(cmdPause());
   }
 
+  /** A Start was written and no stop came in meanwhile: the belt counts down, and a new run begins */
+  function startWentOut() {
+    session.beltStarted = true;
+    session.stopSentWhileRunning = false;
+    phase.startRequested(host.now());
+    governor.newRun();
+  }
+
+  /** A Start from the console, confirmed by the person: sent as it is, without a start speed. False if the write failed. */
+  async function rawStart(bytes: Uint8Array): Promise<boolean> {
+    // Like start(): the wait after a stop (the belt may still coast down) ends only once the Start went out (#25)
+    governor.reset(governor.afterStop);
+    const mine = epoch;
+    // reset(true) raises this counter; it is read after the reset above, so only a stop during the write changes it
+    const stops = governor.stops;
+    const ok = await session.send(bytes);
+    // A stop or pause that came in while the Start was on its way (sent, or reported by the treadmill: stopped, paused,
+    // safety key) keeps the wait, and the belt is not counted as started: it coasts down (#25)
+    if (ok && epoch === mine && governor.stops === stops) startWentOut();
+    return ok;
+  }
+
   /**
    * False if it failed, or if a stop or pause came in while it was being sent: then nothing more of it goes out. Start is only
    * sent once the start speed is set and not refused (a treadmill would run up to its last speed, past the ramp), and never on a
@@ -141,7 +162,7 @@ export function setupBelt(host: BeltHost) {
     // A write that went through is not yet a speed the treadmill took; one that gives no answer in time is let through
     const result = await answer.wait();
     if (epoch !== mine) return false;
-    if (result !== null && result !== RESULT_OK) {
+    if (result !== null && result !== RESULT.OK) {
       host.notice({ code: 'start-speed-failed' });
       return false;
     }
@@ -153,14 +174,11 @@ export function setupBelt(host: BeltHost) {
     // after a stop is kept, so the readings of the decelerating belt do not count as moving (#25)
     if (epoch !== mine || governor.stops !== stops) return false;
     if (b) {
-      session.beltStarted = true;
-      session.stopSentWhileRunning = false;
-      phase.startRequested(host.now());
-      governor.newRun();
+      startWentOut();
       if (chosen !== null) governor.request(chosen);
     }
     return a && b;
   }
 
-  return { start, stop, pause, epoch: () => epoch };
+  return { start, rawStart, stop, pause };
 }

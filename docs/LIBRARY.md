@@ -100,8 +100,9 @@ The app has four codes of its own in the same style, for the limit it stores and
 
 Control lost and a standstill are not notices: the first is a Machine Status (`machineStatus` event), the second an `ended` reason.
 
-Only `connect` throws, with the adapter's own error (no device chosen, no FTMS), or a `TreadmillError` (`superseded`) when a
-newer `connect()` took over meanwhile. A failed write is a `TreadmillError`
+Only `connect` throws, with the adapter's own error (no device chosen, no FTMS), or a `TreadmillError` (`superseded` when a
+newer `connect()` took over meanwhile, `not-connected` when `disconnect()` was called or the connection was lost before it was
+ready). A failed write is a `TreadmillError`
 (`no-gatt`, `not-connected`, `write-timeout`; `superseded` is only thrown by `connect`), which the library catches itself and reports as `write-failed`. Machine Status and
 Control Point answers stay what the protocol says (`MachineEvent`, `ControlPointResponse`); the app describes them in its
 language. The `log` event carries protocol lines only (bytes sent, an answer that could not be read).
@@ -128,11 +129,14 @@ one of them is a `safety` commit and at least a minor version.
 1. Nothing above `speedLimit` (or the device maximum, whichever is lower) is ever sent, also not through `sendRaw`.
    A `speedLimit` above 6 km/h counts only with `limitConfirmed: true`, otherwise it is 6 km/h.
 2. The speed changes by at most `maxStep` per command and not more often than every `RAMP_INTERVAL_MS`, counted from when
-   the previous command was written. One exception: a lowered limit is sent in one command when (a) it is lowered
+   the previous command was written; a raw Set Speed counts like a step of the ramp, and one that could not be written does not
+   count. One exception: a lowered limit is sent in one command when (a) it is lowered
    to a value at or below the last command (an ordinary step down for the belt, no reading needed), or (b) two readings at
    least 1 s apart show the belt above the new limit. A second exception to the exception: a lowered limit is not sent
    while the wait after a stop lasts (promise 7), because a Set Speed to a belt that coasts down may start it again on
-   some treadmills (the open hardware question of #25). The target still comes down. The wait ends when the belt is seen
+   some treadmills (the open hardware question of #25). A held target still comes down; without one the limit does not become
+   the target, so a belt started on the treadmill later is not ramped up to it, and it is sent to a belt that runs again without
+   having stood once that belt is above it. The wait ends when the belt is seen
    standing (readings below `STANDING_KMH`, at least `CONFIRM_MS` apart, none above in between) or running again (three or
    more readings at or above `MOVING_KMH` over at least 3 s, none lower than the one before, the latest at least 0.5 km/h
    above the first); a Machine Status `started` alone ends nothing.

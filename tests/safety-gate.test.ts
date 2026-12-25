@@ -25,6 +25,15 @@ describe('safety gate (a pull request that changes what is sent to the treadmill
     expect(r.warnings[0]).toContain('HARDWARE-TESTS.md');
   });
 
+  it('a changed test counts only where belt code is tested, not a test of the docs, the structure or the pipeline', () => {
+    for (const t of ['tests/docs.test.ts', 'tests/architecture.test.ts', 'tests/agent-pipeline.test.ts']) {
+      expect(gate(['src/safety/safety.ts', t], 'safety: x').errors, t).toHaveLength(1);
+    }
+    for (const t of ['src/safety/safety.test.ts', 'src/protocol/ftms.test.ts', 'src/device/treadmill.test.ts', 'src/device/sim.test.ts']) {
+      expect(gate(['src/safety/safety.ts', t, 'tests/docs.test.ts'], 'safety: x').errors, t).toEqual([]);
+    }
+  });
+
   it('warns when safety code changes under a title that is not safety', () => {
     const r = gate(['src/device/ble.ts', 'src/device/ble.test.ts'], 'refactor: rename');
     expect(r.errors).toEqual([]);

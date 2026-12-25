@@ -99,7 +99,8 @@ a `TreadmillError` with the code `superseded` if it would have succeeded (ignore
 and touches nothing of the session.
 
 Throws if there is no device (the person closed the picker) or the device has no FTMS service; the error is the adapter's
-own (with Web Bluetooth a `DOMException`, e.g. `NotFoundError` when the picker was closed).
+own (with Web Bluetooth a `DOMException`, e.g. `NotFoundError` when the picker was closed). If `disconnect()` is called or the
+connection is lost before it is ready, it rejects with a `TreadmillError` with the code `not-connected`.
 
 ```ts
 import { createTreadmill } from 'ftms-treadmill';
@@ -131,7 +132,9 @@ document.querySelector('#connect')!.addEventListener('click', async () => {
 
 `disconnect(): void`
 
-Ends the connection. The `disconnected` event follows. **It does not stop the belt**: stop first if it may be running.
+Ends the connection. The `disconnected` event follows. While `connect()` is still under way (also while the device is being
+chosen), it gives that up: `connect()` rejects with `not-connected` once the attempt or the picker has ended, and
+`disconnected` comes only if there was a connection. **It does not stop the belt**: stop first if it may be running.
 
 ```ts
 if (tm.state.maybeRunning) await tm.stop();
@@ -256,7 +259,7 @@ The wait ends only on what the belt is seen to do, never on a message alone:
 - A Machine Status `started` alone does not end the wait, whatever the last reading was.
 - Meanwhile the speed asked for after the stop (with `setSpeed`) is held and ramped to once the wait has ended and the belt
   moves. The stop itself clears `state.target`; without a new `setSpeed`, the speed asked for last is ramped to again after
-  `start()` ([promise 3](LIBRARY.md#what-the-library-promises)). A lowered limit is not sent while the wait lasts (the
+  `start()` ([promise 3](LIBRARY.md#what-the-library-promises)). A lowered limit is not sent while the wait lasts (see `setLimits`; the
   target still comes down; the stop already brings the belt down).
 - `speed-held-until-moving` can come while the belt visibly moves (coasting down). A text that fits every case says that
   the speed is held and not sent yet ("5 km/h held for now"), not that it starts once the belt moves.
@@ -310,8 +313,10 @@ readings at least 1 s apart show the belt above it; otherwise the target (at mos
 most `maxStep` from the last command, and the limit is sent in one command as soon as two readings at least 1 s apart show
 the belt above it. A limit above 6 km/h needs
 `limitConfirmed: true` **in the same call**: the confirmation belongs to the value it was given with. While the speed is
-held after a stop and the belt still coasts down (see `setSpeed`), a lowered limit is not sent either (the target still
-comes down); once the belt stands or runs again, it is sent as above (`stop()` and then `start()` end the wait otherwise). A limit that is not
+held after a stop and the belt still coasts down (see `setSpeed`), a lowered limit is not sent either: a speed that is held
+comes down to it, but without one the limit does not become the target. If the belt runs again and is above the limit, then or
+later, the limit is sent; once it stood or a new Start went out, nothing is (`stop()` and then `start()` end the wait otherwise). A slower speed you asked for stays the
+target when the limit is lowered on the way down to it. A limit that is not
 a finite number is ignored, and the one in force stays.
 
 ```ts
@@ -348,7 +353,10 @@ Sends Control Point bytes as they are, for an experiment console. The list is a 
 integer from 0 to 255; anything else (a typed array such as `Uint8Array` too) is not sent (`blocked` with
 `console-bad-bytes`). The list is copied once, and the copy is what is checked and sent, so the check sees exactly the bytes
 that go out. They are checked against the same limit, step and interval as everything else: a Set Speed above the limit, a
-jump bigger than `maxStep`, speed commands closer than 1.5 s or Heart Rate opcodes are not sent (`blocked`). A raw Start
+jump bigger than `maxStep`, speed commands closer than 1.5 s (or while another one is still being written) or Heart Rate
+opcodes are not sent (`blocked`). A raw Set Speed counts as the last command only if it was written, and one that still waits
+is withdrawn by a limit lowered below it and by everything that ends the ramp: a stop, a start, a refused speed, a lost
+connection (`ok: false`). A raw Start counts as a start (`state.belt` is `starting`, `state.controls.start` is `false`). It
 needs `confirmed: true` (`needs-confirmation`) because the belt then starts without the start speed being set. A raw Stop or
 Pause is a Stop or Pause like `tm.stop()` and `tm.pause()`: it ends a program (`ended` with `'console'`) and any Start still being sent,
 goes out urgently, is sent again if it fails and sets `stopFailed` when an attempt failed.
@@ -440,8 +448,9 @@ tm.on('phase', p => { document.querySelector('#banner')!.textContent = banner[p]
 
 `on<E extends keyof TreadmillEventMap>(event: E, listener: (payload: TreadmillEventMap[E]) => void): () => void`
 
-Adds a listener and returns the function that removes it. A listener that throws is reported a moment later (as an
-uncaught error) but never gets in the way: a Stop goes out whatever your display does.
+Adds a listener and returns the function that removes it. A listener that throws, or an async one that rejects, is reported a
+moment later (in a browser as an uncaught error of the page, through `reportError`; in Node with `console.error`, because an
+uncaught error would end the process while the belt runs) but never gets in the way: a Stop goes out whatever your display does.
 
 ```ts
 const off = tm.on('data', d => console.log(d.speed));
@@ -555,7 +564,7 @@ tm.on('notice', n => console.log(noticeText(n)));
 | `speed-range`, `incline-range` | `range` | the ranges it accepts |
 | `speed-range-unreadable`, `incline-range-unreadable` | | not readable; 1–12 km/h is assumed for the speed |
 | `heart-rate` | `available` | whether it offers heart rate |
-| `write-dropped` | `bytes` | a waiting command was dropped because a Stop or Pause went first, or the speed limit was lowered below it while it waited |
+| `write-dropped` | `bytes` | a waiting command was dropped because a Stop or Pause went first, or, for a speed, because the limit was lowered below it or the ramp it belongs to ended while it waited |
 | `write-failed` | `error`: a [`TreadmillErrorCode`](#treadmillerror) or `{ message }` | a command did not go through |
 | `no-allowed-speed` | `min`, `max` | the limit is below the treadmill's lowest speed: nothing can be sent |
 | `speed-held-until-moving` | `kmh` | the speed is held and not sent yet: the belt does not move yet, or it still coasts down after a stop (see `setSpeed`) |
@@ -589,7 +598,7 @@ notice's `error`, or when your own [adapter](#your-own-adapter) throws it.
 ### `TreadmillErrorCode`
 
 `'no-gatt' | 'not-connected' | 'write-timeout' | 'superseded'` (`write-timeout`: a write got no answer within
-`WRITE_TIMEOUT_MS`; `superseded`: the only one `connect()` itself rejects with, see [`tm.connect`](#tmconnectadapter)).
+`WRITE_TIMEOUT_MS`; `connect()` itself rejects with `superseded` or `not-connected`, see [`tm.connect`](#tmconnectadapter)).
 
 ```ts
 import { TreadmillError } from 'ftms-treadmill';
@@ -732,7 +741,7 @@ and pass your adapter to `connect`. Services and characteristics are 16-bit UUID
 | Member | |
 | --- | --- |
 | `name`, `connected` | |
-| `connect(): Promise<void>`, `disconnect(): void` | |
+| `connect(): Promise<void>`, `disconnect(): void` | `disconnect()` can be called while `connect()` is still pending: give the attempt up if you can (`connect()` rejects); if not, the library lets the device go once it is connected |
 | `onDisconnected(cb)` | call `cb` exactly once per connection, also after `disconnect()` |
 | `read(service, characteristic): Promise<DataView>` | |
 | `subscribe(service, characteristic, cb): Promise<void>` | register `cb` **before** enabling notifications |

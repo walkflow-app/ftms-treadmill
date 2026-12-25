@@ -55,3 +55,8 @@ npm run typecheck && npm run lint && npm test
 Pull request title: `safety(treadmill): ftms-treadmill <version>, <what changed>` if the release has safety changes,
 otherwise `build(deps): ftms-treadmill <version>` (or `feat`/`fix` if the app gains or fixes something visible). Update the
 app's README, HARDWARE-TESTS.md and docs where the new version changes what they say.
+
+## 5. The roadmap
+
+In this repository's `ROADMAP.md`: *State* names the new version and its date; what the release finished moves to *Done
+recently*; *Last updated*. One pull request, `docs: roadmap after <version>`, merged after green checks.

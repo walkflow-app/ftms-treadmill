@@ -9,14 +9,16 @@ import { SAFETY } from './paths.mjs';
 
 // Belt code: the list SAFETY in scripts/paths.mjs
 const TEST = /\.test\.ts$/;
+// A test counts for belt code only where belt code is tested: next to it (sim.test.ts drives the whole library), not under tests/
+const SAFETY_TEST = /^src\/(safety|protocol|device)\//;
 
 export function checkSafetyGate({ files, title }) {
   const errors = [], warnings = [];
   const safety = files.filter(f => SAFETY.some(p => p.test(f)) && !TEST.test(f));
-  const tests = files.filter(f => TEST.test(f));
+  const tests = files.filter(f => TEST.test(f) && SAFETY_TEST.test(f));
   const isSafetyTitle = /^safety(\(.+\))?!?:/.test(title);
   if (safety.length && !tests.length)
-    errors.push(`Safety code changed without a changed test: ${safety.join(', ')}. Write the test first (README → Develop).`);
+    errors.push(`Safety code changed without a changed test in src/safety, src/protocol or src/device: ${safety.join(', ')}. Write the test first (README → Develop).`);
   if (safety.length && !isSafetyTitle)
     warnings.push(`Safety code changed but the title is not "safety(…)": fine for a refactor that changes no behaviour, otherwise use the safety type.`);
   if (safety.length || isSafetyTitle)

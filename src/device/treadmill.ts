@@ -4,6 +4,7 @@
 // No texts and no DOM: what it has to say is a Notice code, the app says it in its language.
 
 import { cmdRequestControl, cmdSetInclination, cmdSetSpeed, hex, OP, parseTrainingStatus, type ControlPointResponse, type MachineEvent, type Range, type TreadmillData } from '../protocol/ftms.ts';
+import { RESULT } from '../protocol/codes.ts';
 import { TreadmillError, type ConsoleBlock, type Notice } from '../protocol/notice.ts';
 import { BeltPhaseTracker, MOVING_KMH, type BeltPhase } from '../safety/belt-phase.ts';
 import { clampIncline, inclineSupport } from '../safety/incline.ts';
@@ -128,10 +129,10 @@ export interface Treadmill {
   /**
    * Asks the adapter for a device (Web Bluetooth: the browser's picker, so call it from a click), connects, reads what the
    * treadmill can do and asks for control. Again while connected: the same result.
-   * @throws the adapter's error when no device was chosen or it has no FTMS service; a TreadmillError `superseded` when a newer connect() took over meanwhile
+   * @throws the adapter's error when no device was chosen or it has no FTMS service; a TreadmillError `superseded` when a newer connect() took over meanwhile, `not-connected` when disconnect() was called or the connection was lost before it was ready
    */
   connect(adapter: BleAdapter): Promise<ConnectResult>;
-  /** Ends the connection; disconnected follows. Does not stop the belt: stop first if it may be running. */
+  /** Ends the connection; disconnected follows. While connect() is still under way it gives that up (connect() rejects). Does not stop the belt: stop first if it may be running. */
   disconnect(): void;
   /**
    * Asks for control, sets the lowest speed, sends Start, then ramps up to the last speed asked for. No Start is sent if the
@@ -162,7 +163,7 @@ export interface Treadmill {
    */
   setIncline(pct: number): Promise<boolean>;
   /**
-   * Changes the limit or the ramp step. Lowering takes effect at once. A limit above LIMIT_CONFIRM_ABOVE needs
+   * Changes the limit or the ramp step. Lowering takes effect at once, after a stop once the belt runs again. A limit above LIMIT_CONFIRM_ABOVE needs
    * limitConfirmed: true in the same call, otherwise LIMIT_CONFIRM_ABOVE is used and limit-unconfirmed is sent.
    */
   setLimits(limits: { speedLimit?: number; limitConfirmed?: boolean; maxStep?: number }): void;
@@ -173,13 +174,14 @@ export interface Treadmill {
   setProgramActive(active: boolean): void;
   /**
    * Sends Control Point bytes as they are (an experiment console), after checking them against the limit, the step and
-   * the interval. A raw Start needs confirmed: true.
+   * the interval. A raw Start needs confirmed: true. ok is false if the write failed or, for a waiting Set Speed, was withdrawn
+   * (a stop, a start, a limit lowered below it).
    */
   sendRaw(bytes: number[], options?: { confirmed?: boolean }): Promise<RawResult>;
   /** A fresh snapshot each time it is read: read it when you draw. */
   readonly state: TreadmillState;
   /**
-   * Listens to an event. A listener that throws is reported a moment later and never gets in the way of a Stop.
+   * Listens to an event. A listener that throws (or rejects) is reported a moment later and never gets in the way of a Stop.
    * @returns the function that removes the listener
    */
   on<E extends keyof TreadmillEventMap>(event: E, listener: (payload: TreadmillEventMap[E]) => void): () => void;
@@ -189,8 +191,6 @@ export interface Treadmill {
 const SPEED_ANSWER_MS = 1000;
 /** How long a write that got no answer is remembered: a slow answer to it is still its own, not the next write's */
 const SPEED_WRITE_MEMORY_MS = 10_000;
-/** Control Point result code "Success" */
-const RESULT_OK = 1;
 
 /** Before the treadmill says otherwise */
 const DEFAULT_DEVICE_RANGE = { min: 1.0, max: 12.0 };
@@ -199,6 +199,19 @@ const realClock: Clock = {
   now: () => performance.now(),
   wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
 };
+
+/**
+ * A listener that failed, a moment later. In a browser it is an uncaught error of the page (reportError). Node has no
+ * reportError and would end the process on an uncaught error, with the belt running: there it goes to the console.
+ */
+function reportListenerError(e: unknown) {
+  queueMicrotask(() => {
+    // oxlint-disable-next-line typescript/no-unnecessary-condition -- missing at runtime in Node
+    if (typeof reportError === 'function') reportError(e);
+    // oxlint-disable-next-line no-console -- the only place left to report it in Node
+    else console.error(e);
+  });
+}
 
 /** Makes a treadmill. It is not connected yet: give it an adapter with connect. Keeps its limits across connections. */
 export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
@@ -233,7 +246,10 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
   /** A listener is the app's display: whatever it does, it never gets in the way of the control path */
   function emit<E extends keyof TreadmillEventMap>(event: E, payload: TreadmillEventMap[E]) {
     for (const cb of listeners.get(event) ?? []) {
-      try { (cb as Listener<E>)(payload); } catch (e) { queueMicrotask(() => { throw e; }); }
+      try {
+        const result: unknown = (cb as Listener<E>)(payload);
+        if (result instanceof Promise) result.catch(reportListenerError); // an async listener
+      } catch (e) { reportListenerError(e); }
     }
   }
 
@@ -296,7 +312,7 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
     // A refusal is never matched: whoever waits for the start speed and has written it takes any refusal as its own (fails
     // closed: a ghost entry of a write that never went out, or a late order, cannot let a refused start speed through). Only a
     // success has to be the answer to that very write.
-    if (result === RESULT_OK) entry?.owner?.answered(result);
+    if (result === RESULT.OK) entry?.owner?.answered(result);
     else for (const l of speedListeners) if (l.armed) l.answered(result);
   }
   function expectSpeedAnswer() {
@@ -405,6 +421,8 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
       controlResponse: r => { if (current()) reports.controlResponse(r); },
       disconnected: () => { if (current()) onDisconnected(); },
     });
+    // Not once the connection is ready, and not while another one is still being made: a Stop may have failed on it
+    if (!session.connected()) stopFailed = false;
     session.begin(client);
     deviceRange = { ...DEFAULT_DEVICE_RANGE };
     info = null;
@@ -426,9 +444,9 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
     applyRange();
     tracker.setConnected(true);
     newRun();
-    stopFailed = false;
     emit('phase', tracker.phase(now()));
     await client.send(cmdRequestControl());
+    if (!client.connected) throw new TreadmillError('not-connected');
     return result;
   }
 
@@ -455,28 +473,18 @@ export function createTreadmill(opts: TreadmillOptions = {}): Treadmill {
     const data = new Uint8Array(bytes);
     if (check.action === 'confirm-start') {
       if (!o.confirmed) return { action: 'needs-confirmation' };
-      // Like start(): the wait after a stop (the belt may still coast down) ends only once the Start went out (#25)
-      governor.reset(governor.afterStop);
       newRun();
-      const mine = belt.epoch();
-      // reset(true) raises this counter; it is read after the reset above, so only a stop during the write changes it
-      const stops = governor.stops;
-      const ok = await c.send(data);
-      // A stop or pause that came in while the Start was on its way (sent, or reported by the treadmill: stopped, paused,
-      // safety key) keeps the wait, and the belt is not counted as started: it coasts down (#25)
-      if (ok && belt.epoch() === mine && governor.stops === stops) {
-        session.beltStarted = true;
-        governor.newRun();
-      }
-      return { action: 'sent', ok };
+      return { action: 'sent', ok: await belt.rawStart(data) };
     }
     if (bytes[0] === OP.STOP_PAUSE && (bytes[1] === 0x01 || bytes[1] === 0x02)) {
       // The same path as stop() and pause(): ends a Start on its way, asks for control, is sent again, warns if it fails
       const ok = await (bytes[1] === 0x01 ? belt.stop('console') : belt.pause('console'));
       return { action: 'sent', ok };
     }
-    if (check.setSpeed !== undefined) governor.noteExternalCommand(check.setSpeed);
-    if (bytes[0] === OP.SET_SPEED) notePendingSpeedWrite(null);
+    if (check.setSpeed !== undefined) {
+      notePendingSpeedWrite(null);
+      return { action: 'sent', ok: await governor.external(check.setSpeed, current => c.send(data, { stale: () => !current() })) };
+    }
     return { action: 'sent', ok: await c.send(data) };
   }
 

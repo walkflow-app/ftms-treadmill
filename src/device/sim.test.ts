@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TreadmillClient, type TreadmillEvents } from './ble.ts';
+import { RESULT } from '../protocol/codes.ts';
 import type { Notice } from '../protocol/notice.ts';
 import { cmdPause, cmdRequestControl, cmdSetInclination, cmdSetSpeed, cmdStart, cmdStop, CH, FTMS_SERVICE, OP, parseMachineStatus, parseTreadmillData, type ControlPointResponse, type TreadmillData } from '../protocol/ftms.ts';
 import { inclineSupport } from '../safety/incline.ts';
 import { SimulatorAdapter, SPAD500 } from './sim.ts';
 import { createTreadmill } from '../index.ts';
-
-/** Control Point result codes (FTMS) */
-const RESULT_OK = 1, INVALID_PARAMETER = 3, NOT_PERMITTED = 5;
 
 function setup(opts = {}) {
   const sim = new SimulatorAdapter(opts);
@@ -67,7 +65,7 @@ describe('Simulator + TreadmillClient', () => {
     expect(last().incl).toBeUndefined();
     void client.send(cmdSetInclination(2));
     await vi.advanceTimersByTimeAsync(500);
-    expect(responses.some(r => r.requestOp === OP.SET_INCL && r.result !== RESULT_OK)).toBe(true);
+    expect(responses.some(r => r.requestOp === OP.SET_INCL && r.result !== RESULT.OK)).toBe(true);
   });
 
   it('without Request Control: not permitted', async () => {
@@ -75,7 +73,7 @@ describe('Simulator + TreadmillClient', () => {
     const p = client.connect(); await vi.advanceTimersByTimeAsync(500); await p;
     void client.send(cmdStart());
     await vi.advanceTimersByTimeAsync(100);
-    expect(responses).toContainEqual({ requestOp: OP.START, result: NOT_PERMITTED });
+    expect(responses).toContainEqual({ requestOp: OP.START, result: RESULT.CONTROL_NOT_PERMITTED });
   });
 
   it('start → countdown → minimum speed, then Set Speed, stop', async () => {
@@ -92,7 +90,7 @@ describe('Simulator + TreadmillClient', () => {
     await vi.advanceTimersByTimeAsync(3000);
     expect(last().speed).toBe(3);
     expect(last().dist).toBeGreaterThan(0);
-    expect(responses).toContainEqual({ requestOp: OP.SET_SPEED, result: RESULT_OK });
+    expect(responses).toContainEqual({ requestOp: OP.SET_SPEED, result: RESULT.OK });
     void client.send(cmdStop());
     await vi.advanceTimersByTimeAsync(3000);
     expect(last().speed).toBe(0);
@@ -106,8 +104,8 @@ describe('Simulator + TreadmillClient', () => {
     void client.send(cmdSetSpeed(9));
     void client.send(cmdSetInclination(3));
     await vi.advanceTimersByTimeAsync(200);
-    expect(responses).toContainEqual({ requestOp: OP.SET_SPEED, result: INVALID_PARAMETER });
-    expect(responses).toContainEqual({ requestOp: OP.SET_INCL, result: RESULT_OK });
+    expect(responses).toContainEqual({ requestOp: OP.SET_SPEED, result: RESULT.INVALID_PARAMETER });
+    expect(responses).toContainEqual({ requestOp: OP.SET_INCL, result: RESULT.OK });
   });
 
   it('pause keeps the distance, stop resets it on the next start', async () => {
