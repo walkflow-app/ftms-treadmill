@@ -335,6 +335,105 @@ describe('SPAD500, the measured behaviour', () => {
     sim.dispose();
   });
 
+  async function listen() {
+    const sim = new SimulatorAdapter(SPAD500);
+    const log: string[] = [];
+    const device = await sim.requestDevice();
+    const connecting = device.connect();
+    await run(500);
+    await connecting;
+    await device.subscribe(FTMS_SERVICE, CH.machineStatus, dv => log.push(`machine ${[...new Uint8Array(dv.buffer)].map(x => x.toString(16).padStart(2, '0')).join(' ')}`));
+    await device.subscribe(FTMS_SERVICE, CH.trainingStatus, dv => log.push(`training ${dv.getUint8(1).toString(16).padStart(2, '0')}`));
+    return { sim, log };
+  }
+
+  it('a Pause is reported within about a second as paused, then Idle, and no Post-Workout', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    log.length = 0;
+    sim.belt.stop('pause');
+    expect(log).toEqual([]);
+    await run(1100);
+    expect(log).toEqual(['machine 02 02', 'training 01']);
+    expect(sim.belt.speed).toBeGreaterThan(0);
+    await run(10_000);
+    expect(log).toEqual(['machine 02 02', 'training 01']);
+    sim.dispose();
+  });
+
+  it('a Stop during the countdown is reported within about a second as stopped, then Idle, and no Post-Workout', async () => {
+    const { sim, log } = await listen();
+    sim.belt.start();
+    await run(1000);
+    log.length = 0;
+    sim.belt.stop('stop');
+    expect(log).toEqual([]);
+    await run(1100);
+    expect(log).toEqual(['machine 02 01', 'training 01']);
+    await run(10_000);
+    expect(log).toEqual(['machine 02 01', 'training 01']);
+    sim.dispose();
+  });
+
+  it('a repeated Pause does not put off the report', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    log.length = 0;
+    sim.belt.stop('pause');
+    await run(600);
+    sim.belt.stop('pause');
+    await run(500);
+    expect(log).toEqual(['machine 02 02', 'training 01']);
+    sim.dispose();
+  });
+
+  it('a Start before the report of a Pause: no late "paused"', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    sim.belt.stop('pause');
+    await run(300);
+    sim.belt.start();
+    await run(10_000);
+    expect(log).not.toContain('machine 02 02');
+    expect(sim.belt.state).toBe('running');
+    sim.dispose();
+  });
+
+  it('a Stop before the report of a Pause: only the Stop is reported', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    log.length = 0;
+    sim.belt.stop('pause');
+    await run(300);
+    sim.belt.stop('stop');
+    await run(10_000);
+    expect(log).toEqual(['training 0f', 'machine 02 01']);
+    sim.dispose();
+  });
+
+  it('a Stop of a moving belt stays: Post-Workout at once, the report once the belt stands', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    log.length = 0;
+    sim.belt.stop('stop');
+    expect(log).toEqual(['training 0f']);
+    await run(2000);
+    expect(log).toEqual(['training 0f']);
+    await run(5000);
+    expect(log).toEqual(['training 0f', 'machine 02 01']);
+    sim.dispose();
+  });
+
   it('ignores a speed during the countdown, an incline while standing, and remembers the speed', () => {
     const { belt } = new SimulatorAdapter(SPAD500);
     belt.setIncline(3);

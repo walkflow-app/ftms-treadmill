@@ -30,6 +30,10 @@ export interface SimOptions {
   reportsStopWhenStanding: boolean;
   /** Training Status Post-Workout (0f) at once on a Stop or Pause, in place of Idle */
   postWorkoutOnStop: boolean;
+  /** A Pause, and a Stop during the countdown, are reported this many ms after the command as Machine Status, then Idle,
+   * without Post-Workout and without waiting for the belt to stand. Without it they are reported like a Stop. A Stop of a
+   * moving belt is not changed by it */
+  pauseReportMs?: number;
   /** Set Speed during the start countdown is answered OK and does nothing */
   ignoresSpeedInCountdown: boolean;
   /** The lowest speed is reported during the countdown, the first reading of it before the countdown's Training Status. This
@@ -68,8 +72,9 @@ const DEFAULTS: SimOptions = {
 /**
  * A Sportstech sPad 500, from what was measured and, where marked, suspected (walkflow's HARDWARE-TESTS.md, *What we know*): `new SimulatorAdapter(SPAD500)`.
  * The stop report took about 5 s from 2 km/h and 11 s from 6 km/h on the real one: here the belt slows by 0.5 km/h per second
- * and reports when it stands. What it sends on a Pause was not recorded and is taken to be like a Stop. It has no safety key,
- * so do not pull one.
+ * and reports when it stands. A Pause, and a Stop during the countdown, are reported within about a second, then Idle, without
+ * Post-Workout (measured 2026-12-16, the Pause once, from 2 km/h; from higher speeds it is assumed). It has no safety key, so
+ * do not pull one.
  */
 export const SPAD500: Readonly<Partial<SimOptions>> = Object.freeze({
   inclRange: Object.freeze([0, 5, 1]) as SimOptions['inclRange'],
@@ -77,6 +82,7 @@ export const SPAD500: Readonly<Partial<SimOptions>> = Object.freeze({
   stopDecel: 0.5,
   reportsStopWhenStanding: true,
   postWorkoutOnStop: true,
+  pauseReportMs: 1000,
   ignoresSpeedInCountdown: true,
   reportsSpeedInCountdown: true,
   remembersSpeed: true,
@@ -100,6 +106,8 @@ export class SimulatedBelt {
   private timer: ReturnType<typeof setInterval> | null = null;
   /** A stop still to be reported, once the belt stands */
   private unreportedStop: number[] | null = null;
+  /** A Pause or a Stop of the countdown, still to be reported, with the time left in ms */
+  private quickStop: { status: number[]; left: number } | null = null;
   /** called on state changes (Machine Status, Training Status); this and the two below are set by the adapter */
   onMachineStatus: ((bytes: number[]) => void) | null = null;
   onTrainingStatus: ((bytes: number[]) => void) | null = null;
@@ -119,6 +127,7 @@ export class SimulatedBelt {
     this.state = 'countdown';
     // A belt that never stood reports no stop
     this.unreportedStop = null;
+    this.quickStop = null;
     this.countdownLeft = this.opts.countdownMs;
     this.onMachineStatus?.([0x04]);
     if (this.opts.reportsSpeedInCountdown) {
@@ -131,7 +140,17 @@ export class SimulatedBelt {
 
   stop(kind: 'stop' | 'pause' | 'safety-key') {
     if (this.state === 'stopped' && kind !== 'safety-key') return;
+    const delay = this.opts.pauseReportMs;
+    const quick = kind === 'pause' || (kind === 'stop' && this.state === 'countdown');
     this.state = kind === 'pause' ? 'paused' : 'stopped';
+    if (quick && delay !== undefined) {
+      this.unreportedStop = null;
+      // A repeated Pause does not put off the report that is already waiting
+      this.quickStop ??= { status: [0x02, kind === 'pause' ? 0x02 : 0x01], left: delay };
+      this.ensureTimer();
+      return;
+    }
+    this.quickStop = null;
     const hint = this.opts.postWorkoutOnStop && kind !== 'safety-key';
     // Post-Workout comes before the stop report, Idle after it
     if (hint) this.onTrainingStatus?.([0x00, TRAINING.POST_WORKOUT]);
@@ -187,11 +206,17 @@ export class SimulatedBelt {
     this.dist += meters;
     this.kcal += meters * 0.05; // rough estimate, demo only
     if (this.state === 'running') this.elapsed += dt;
+    if (this.quickStop && (this.quickStop.left -= dt * 1000) <= 0) {
+      const { status } = this.quickStop;
+      this.quickStop = null;
+      this.onMachineStatus?.(status);
+      this.onTrainingStatus?.([0x00, TRAINING.IDLE]);
+    }
     if (this.unreportedStop && this.speed === 0) {
       this.onMachineStatus?.(this.unreportedStop);
       this.unreportedStop = null;
     }
-    if (this.state === 'stopped' && this.speed === 0 && !this.keepAlive) this.dispose();
+    if (this.state === 'stopped' && this.speed === 0 && !this.keepAlive && !this.quickStop) this.dispose();
   }
 
   /** While a device is connected, the physics keep running (for notifications). */
