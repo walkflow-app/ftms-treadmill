@@ -73,7 +73,8 @@ const DEFAULTS: SimOptions = {
  * A Sportstech sPad 500, from what was measured and, where marked, suspected (walkflow's HARDWARE-TESTS.md, *What we know*): `new SimulatorAdapter(SPAD500)`.
  * The stop report took about 5 s from 2 km/h and 11 s from 6 km/h on the real one: here the belt slows by 0.5 km/h per second
  * and reports when it stands. A Pause, and a Stop during the countdown, are reported within about a second, then Idle, without
- * Post-Workout (measured 2026-12-16). It has no safety key, so do not pull one.
+ * Post-Workout (measured 2026-12-16, the Pause once, from 2 km/h; from higher speeds it is assumed). It has no safety key, so
+ * do not pull one.
  */
 export const SPAD500: Readonly<Partial<SimOptions>> = Object.freeze({
   inclRange: Object.freeze([0, 5, 1]) as SimOptions['inclRange'],
@@ -144,7 +145,8 @@ export class SimulatedBelt {
     this.state = kind === 'pause' ? 'paused' : 'stopped';
     if (quick && delay !== undefined) {
       this.unreportedStop = null;
-      this.quickStop = { status: [0x02, kind === 'pause' ? 0x02 : 0x01], left: delay };
+      // A repeated Pause does not put off the report that is already waiting
+      this.quickStop ??= { status: [0x02, kind === 'pause' ? 0x02 : 0x01], left: delay };
       this.ensureTimer();
       return;
     }

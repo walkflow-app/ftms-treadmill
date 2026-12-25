@@ -369,10 +369,53 @@ describe('SPAD500, the measured behaviour', () => {
     await run(1000);
     log.length = 0;
     sim.belt.stop('stop');
+    expect(log).toEqual([]);
     await run(1100);
     expect(log).toEqual(['machine 02 01', 'training 01']);
     await run(10_000);
     expect(log).toEqual(['machine 02 01', 'training 01']);
+    sim.dispose();
+  });
+
+  it('a repeated Pause does not put off the report', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    log.length = 0;
+    sim.belt.stop('pause');
+    await run(600);
+    sim.belt.stop('pause');
+    await run(500);
+    expect(log).toEqual(['machine 02 02', 'training 01']);
+    sim.dispose();
+  });
+
+  it('a Start before the report of a Pause: no late "paused"', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    sim.belt.stop('pause');
+    await run(300);
+    sim.belt.start();
+    await run(10_000);
+    expect(log).not.toContain('machine 02 02');
+    expect(sim.belt.state).toBe('running');
+    sim.dispose();
+  });
+
+  it('a Stop before the report of a Pause: only the Stop is reported', async () => {
+    const { sim, log } = await listen();
+    sim.belt.setTarget(2);
+    sim.belt.start();
+    await run(10_000);
+    log.length = 0;
+    sim.belt.stop('pause');
+    await run(300);
+    sim.belt.stop('stop');
+    await run(10_000);
+    expect(log).toEqual(['training 0f', 'machine 02 01']);
     sim.dispose();
   });
 
