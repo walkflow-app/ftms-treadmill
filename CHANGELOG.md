@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/walkflow-app/ftms-treadmill/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* **governor:** a raw speed keeps the step and the interval, a lowered limit asks for no speed ([#92](https://github.com/walkflow-app/ftms-treadmill/issues/92))
+
+### Safety
+
+* **connect:** disconnect() gives up a connection being made, a failing listener does not end Node ([#91](https://github.com/walkflow-app/ftms-treadmill/issues/91)) ([bcac3d9](https://github.com/walkflow-app/ftms-treadmill/commit/bcac3d91cfc7b335bcf7ba200112d3a839514e1e))
+* **governor:** a raw speed keeps the step and the interval, a lowered limit asks for no speed ([#92](https://github.com/walkflow-app/ftms-treadmill/issues/92)) ([9540099](https://github.com/walkflow-app/ftms-treadmill/commit/9540099d7e25bff6185e8e80fc2df746910099fd))
+
+
+### Fixes
+
+* **sim:** SPAD500 reports a Pause, and a Stop during the countdown, as the treadmill does ([#103](https://github.com/walkflow-app/ftms-treadmill/issues/103)) ([206ff3f](https://github.com/walkflow-app/ftms-treadmill/commit/206ff3fabe799d861680896e051c5c4d55fd4321))
+* **web-bluetooth:** each connection tells its own end, once, and the adapter has tests ([#98](https://github.com/walkflow-app/ftms-treadmill/issues/98)) ([fcd5b5f](https://github.com/walkflow-app/ftms-treadmill/commit/fcd5b5f9140ca493d859f238de8aea0b71e50ae4))
+
 ## [0.5.0](https://github.com/walkflow-app/ftms-treadmill/compare/v0.4.0...v0.5.0) (2026-12-16)
 
 
